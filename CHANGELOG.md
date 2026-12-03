@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.3] - 2026-12-03
+
+### Added
+- **Apache 2.4 reverse-proxy support** for gunicorn at `https://example.com/lyricue`:
+  - `deploy/apache-lyricue.conf` is an include for an existing HTTPS vhost: `ProxyPass` of the full `/lyricue/` path, `ProxyPreserveHost`, `X-Forwarded-Proto: https` (overwriting any client-sent value), `X-Forwarded-Prefix` stripped, a `/lyricue` → `/lyricue/` redirect, and a `lyricue_nolog` flag that keeps `/lyricue/callback?code=` out of the access log.
+  - `deploy/apache-vhost-example.conf` is a complete standalone vhost (HTTP→HTTPS, Let's Encrypt paths).
+- A test for Apache-style forwarding headers (78 tests total): appended `X-Forwarded-Host`/`-For` and `X-Forwarded-Server`. The spoofed first value is ignored, the Secure cookie and HTTPS redirect URI are kept, and CSRF and admin requests are still refused.
+
+### Verified
+- End to end with Apache 2.4.58 + mod_ssl in front of gunicorn (demo and real mode):
+  - routing, the 301 for `/lyricue`, and 404 outside the prefix;
+  - automatic HTTPS sign-in mode with the redirect URI `https://…/lyricue/callback`;
+  - `Secure; HttpOnly; Path=/lyricue/; SameSite=Lax` cookies;
+  - 403 for a foreign Origin and for the admin action;
+  - spoofed `X-Forwarded-Proto`/`-Host` neutralised;
+  - the OAuth code absent from the Apache access log;
+  - the lyrics and setup pages working in Chromium.
+
 ## [0.2.2] - 2026-12-02
 
 ### Added

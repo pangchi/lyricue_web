@@ -100,9 +100,22 @@ The service runs **gunicorn** (`gunicorn -c gunicorn.conf.py app.wsgi:applicatio
    trust_proxy = true                          # proxy on the same machine sends X-Forwarded-*
    ```
 
-2. **nginx:** add the locations from `deploy/nginx-lyricue.conf` to the `server { listen 443 ssl; server_name example.com; }` block, and copy `deploy/lyricue-proxy.conf` to `/etc/nginx/snippets/`. **Caddy:** see `deploy/Caddyfile`.
+2. Configure your web server; pick one:
+   * **Apache 2.4:**
+     1. Run `sudo a2enmod proxy proxy_http headers setenvif`.
+     2. In the HTTPS `<VirtualHost *:443>` for example.com, add `Include /opt/lyricue-web/deploy/apache-lyricue.conf`.
+     3. Append `env=!lyricue_nolog` to that vhost's `CustomLog` line, so the one-time OAuth code isn't logged.
+
+     `deploy/apache-vhost-example.conf` is a complete vhost (HTTP→HTTPS redirect plus Let's Encrypt paths) if the host serves nothing else.
+   * **nginx:** add the locations from `deploy/nginx-lyricue.conf` to the `server { listen 443 ssl; server_name example.com; }` block, and copy `deploy/lyricue-proxy.conf` to `/etc/nginx/snippets/`.
+   * **Caddy:** see `deploy/Caddyfile`.
 3. In the Spotify dashboard, add the redirect URI **`https://example.com/lyricue/callback`**.
-4. Run `sudo systemctl restart lyricue-web && sudo nginx -s reload`.
+4. Restart: `sudo systemctl restart lyricue-web`, then reload the web server (`sudo apachectl configtest && sudo systemctl reload apache2`, or `sudo nginx -s reload`).
+
+**Apache notes:**
+* **`X-Forwarded-Proto` has to be set by the config.** Apache's `ProxyPass` adds `X-Forwarded-For`, `-Host` and `-Server` on its own, but not the scheme. `apache-lyricue.conf` sets it with `RequestHeader set X-Forwarded-Proto "https"`, which also overwrites any value a client sends. Without it the app thinks the page is plain HTTP, drops the `Secure` cookie flag and fails the CSRF origin check.
+* **Client-sent forwarding headers are ignored.** Apache appends its own values to any `X-Forwarded-Host`/`-For` the client sent, and the app trusts only the last value, so those can't be spoofed either.
+* **Apache must be on the same machine as gunicorn.** gunicorn trusts forwarding headers only from 127.0.0.1 (`forwarded_allow_ips` in `gunicorn.conf.py`). If Apache runs on another machine, add its IP there and change `ProxyPass` to point at gunicorn's address.
 
 Every device that opens `https://example.com/lyricue/` then signs in with a normal automatic redirect, with no copy-paste step.
 
@@ -255,7 +268,7 @@ python -m pytest -q
 | `app.py` | Standalone entry point (`python app.py`) |
 | `app/__init__.py` | Flask routes, prefix middleware |
 | `app/wsgi.py`, `gunicorn.conf.py` | gunicorn entry point + settings (1 worker, gthread, no access log) |
-| `deploy/` | nginx / Caddy configs for `https://example.com/lyricue` |
+| `deploy/` | Apache / nginx / Caddy configs for `https://example.com/lyricue` |
 | `app/templates`, `app/static` | Pages, `lyrics.js`, `setup.js`, `style.css` |
 | `tests/` | pytest: parser, title cleaning, active line, LRCLIB selection (mocked HTTP), cookie encrypt/decrypt + tamper rejection, token refresh, PKCE, routes, prefix/proxy, and a smoke test that starts the real server |
 | `windows/` | `run.ps1`, `run.bat`, `test.bat` |
