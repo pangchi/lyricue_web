@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Lyricue</title>
+<link rel="icon" href="{{ url_for('static', filename='icon.svg') }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ version }}">
+</head>
+<body data-base="{{ request.script_root }}" class="lyrics-page{% if kiosk %} kiosk{% endif %}"
+      data-poll-playing="{{ cfg.poll_playing_ms }}" data-poll-idle="{{ cfg.poll_idle_ms }}"
+      data-offset="{{ cfg.offset_ms }}" data-idle-dim="{{ cfg.idle_dim_minutes }}"
+      data-demo="{{ '1' if demo else '0' }}" data-version="{{ version }}">
+<main id="screen">
+  <header id="head">
+    <div id="title" class="title"><span class="t"></span></div>
+    <div id="artist" class="artist"></div>
+  </header>
+
+  <section id="lyrics" aria-live="polite">
+    <div id="l-prev" class="line prev"></div>
+    <div id="l-cur" class="line cur"></div>
+    <div id="l-next1" class="line next"></div>
+    <div id="l-next2" class="line next2"></div>
+  </section>
+
+  <footer id="foot">
+    <div id="bar" class="bar"><div id="bar-fill"></div></div>
+    <div class="foot-row">
+      <div id="status" class="status"><span id="status-icon" class="icon"></span><span id="status-text">Starting…</span></div>
+      <div id="time" class="time"></div>
+    </div>
+  </footer>
+
+  <nav id="controls" class="controls">
+    {% if demo %}
+    <div id="demo-ctl" class="demo-ctl" title="Demo controls (keys: ← → seek, space pause, N/P track, S stop)">
+      <button data-demo="prev" aria-label="Previous track"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3h2v10H3zM13 3v10L6 8z"/></svg></button>
+      <button data-demo="pause" aria-label="Play/pause"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3l6 5-6 5zM10 3h1.8v10H10zM13.2 3H15v10h-1.8z"/></svg></button>
+      <button data-demo="next" aria-label="Next track"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11 3h2v10h-2zM3 3v10l7-5z"/></svg></button>
+      <button data-demo="stop" aria-label="Nothing playing on/off"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4h8v8H4z"/></svg></button>
+    </div>
+    {% endif %}
+    <a href="{{ url_for('setup') }}" class="gear" aria-label="Setup" title="Setup">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.6 7.6 0 0 0 1.7 1L11 21h4l.4-2.9a7.6 7.6 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+    </a>
+  </nav>
+  <div id="dim" class="dim"></div>
+</main>
+<script src="{{ url_for('static', filename='lyrics.js') }}?v={{ version }}"></script>
+</body>
+</html>

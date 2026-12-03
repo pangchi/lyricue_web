@@ -1,0 +1,12 @@
+# Caddy alternative: https://example.com/lyricue/ (automatic HTTPS)
+# config.toml: url_prefix = "/lyricue", public_url = "https://example.com/lyricue",
+#              trust_proxy = true, host = "127.0.0.1"
+example.com {
+	redir /lyricue /lyricue/
+	handle /lyricue/* {
+		reverse_proxy 127.0.0.1:5000      # full path passed on; Caddy sets X-Forwarded-* itself
+	}
+	log {
+		output discard                    # or filter out the query string: /callback?code=...
+	}
+}

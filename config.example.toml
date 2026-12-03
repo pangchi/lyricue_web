@@ -1,0 +1,44 @@
+# Lyricue Web configuration. Copy to /etc/lyricue-web/config.toml (install.sh does this).
+# Every key can also be set with an environment variable: LYRICUE_<KEY IN CAPITALS>.
+# There are deliberately NO credentials here: each browser keeps its own Spotify
+# client ID and tokens in an encrypted cookie.
+
+# gunicorn binds here (gunicorn.conf.py reads it). Behind nginx/Caddy only, use
+# "127.0.0.1"; "0.0.0.0" also allows direct LAN access at http://<pi>.local:5000/.
+host = "0.0.0.0"
+port = 5000
+
+# Sub-path when served behind a reverse proxy, e.g. https://example.com/lyricue
+url_prefix = ""
+
+# Browser poll intervals (ms)
+poll_playing_ms = 3000
+poll_idle_ms = 10000
+
+# Default lyric offset in ms (positive shows lines earlier). Each browser can
+# override it on the setup page.
+offset_ms = 250
+
+# Dim the lyrics screen after this many minutes of nothing playing (0 = never)
+idle_dim_minutes = 5
+
+# Lyrics cache (lyrics only, never credentials)
+cache_size = 500
+cache_db = "lyrics-cache.sqlite3"   # relative to data_dir; "" = memory only
+
+# Where the server key and lyrics cache live (install.sh: /var/lib/lyricue-web)
+data_dir = "/var/lib/lyricue-web"
+
+# Public HTTPS address including the prefix, e.g. "https://example.com/lyricue".
+# Browsers opening it sign in without the copy-paste step. Register
+# <public_url>/callback (https://example.com/lyricue/callback) in the Spotify dashboard.
+public_url = ""
+
+# true when a reverse proxy on the same machine (nginx, Caddy) sends X-Forwarded-*
+trust_proxy = false
+
+# Allow "Forget all browsers" from any LAN device (default: only from the Pi itself)
+admin_from_lan = false
+
+# waitress worker threads
+threads = 8

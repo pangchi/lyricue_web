@@ -1,0 +1,277 @@
+# Lyricue Web
+
+Time-synced lyrics for whatever your Spotify account is playing on any device (phone, PC, car, speaker), served from a Raspberry Pi. You can view them in any browser on your LAN, or full screen in a kiosk on a screen attached to the Pi.
+
+It's the Raspberry Pi / browser port of the ESP32-S3 project **Lyricue**. It uses the same LRCLIB lookup order, LRC parser and 4-line layout. The main change is where credentials live: **the Pi stores no Spotify credentials.** Each browser keeps its own client ID and tokens in an encrypted cookie.
+
+![Lyrics, desktop](docs/lyrics_desktop_1280x720.png)
+
+## How it works
+
+```
+browser ──poll /api/state (3 s playing, 10 s idle)──▶ Flask (gunicorn) on the Pi
+   │  encrypted HttpOnly cookie: client ID + refresh/access token        │
+   │                                             decrypt cookie, refresh token if needed
+   │                                             GET /v1/me/player/currently-playing
+   │◀── compact JSON: track, progress_ms, is_playing, lyrics kind ───────┘
+   │
+   └──GET /api/lyrics?key=… ──▶ shared lyrics cache (memory + SQLite) ──▶ LRCLIB
+```
+
+* **Position:** the browser counts time forward locally (`progress + (now − fetchedAt)` while playing) and applies a per-browser offset (default +250 ms), so lines move smoothly between polls. It polls again right after a track ends, so the next track shows up promptly.
+* **Lyrics lookup** (same as Lyricue), via LRCLIB with a descriptive `User-Agent`:
+  1. `/api/get` with the track title, primary artist, album and duration;
+  2. the same with a cleaned title (`- Remastered…`, `(feat. …)`, `(with …)`, `[feat. …`, `(From …` stripped);
+  3. `/api/search` (track + artist), picking the synced lyrics with the closest duration within 5 s, otherwise plain lyrics within 5 s.
+
+  The result is *Synced*, *Plain*, *Instrumental*, *Not found* or *Error*. Lookups run in a background thread, so polls never wait on LRCLIB. Results are cached per track in memory and in a small SQLite file. *Not found* is re-checked after a day, and errors are never cached and are retried after 30 s.
+* **Plain (unsynced) lyrics** scroll roughly in proportion to the track position and are shown in grey.
+* **Spotify edge cases:** 204 or a podcast/ad means nothing is playing. A 401 triggers one forced token refresh and a retry. A 429 makes the server back off for `Retry-After` per client ID, while the browser keeps extrapolating. Timeouts show a status message and polling never stops.
+
+## Credentials: PKCE + encrypted cookies
+
+* **Authorization Code with PKCE**, so there is **no client secret** anywhere. Only the client ID and the refresh token are needed, and both are stored in the browser.
+* The cookie `lyricue_s` holds `{client ID, refresh token, access token, expiry}`. It is encrypted and authenticated with **Fernet** (AES-128-CBC + HMAC-SHA256) using a server key generated on first run (`/var/lib/lyricue-web/server.key`, mode 0600, directory 0700). It is `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` when served over HTTPS, and lasts 1 year, renewed at most once a day while in use. Typical size is about 1 KB, well under the 4 KB limit.
+* During sign-in, a second cookie `lyricue_auth` (10 minutes) holds the `state` and the PKCE verifier, also encrypted.
+* When Spotify rotates the refresh token, the new one is always written back into the cookie. Two tabs refreshing at the same moment share one refresh: the result is kept **in memory** for 2 minutes and never written to disk.
+* Tokens are never logged and never appear in URLs, HTML, JS or localStorage. The page's JS can't read the cookie (`HttpOnly`). Pages send a strict CSP (`script-src 'self'`, no inline scripts).
+* State-changing API calls need a custom `X-Lyricue` header plus a matching `Origin`/`Referer`, which blocks CSRF.
+
+## Setup
+
+### 1. Spotify app (once)
+
+1. On <https://developer.spotify.com/dashboard>, create an app and tick **Web API**.
+2. Add the Redirect URI **`http://127.0.0.1:5000/callback`** exactly. If you set up HTTPS, also add `https://<your-host>/callback`.
+3. Copy the **Client ID**. You don't need the client secret.
+
+**Development Mode limits (since February 2026):** the app owner needs Spotify **Premium**, a developer can have one Development Mode client ID, and each app allows at most **5 authorized users**. To let other people use it, add their Spotify accounts under *User Management* in the dashboard.
+
+### 2. Install on the Pi
+
+Requires Raspberry Pi OS Bookworm (64-bit), Python 3.11+, and a Pi 3B+, 4 or 5. A Zero 2 W works for the server, but a kiosk browser on it is slow.
+
+```bash
+unzip lyricue-web.zip && cd lyricue-web
+sudo ./install.sh            # service only
+sudo ./install.sh --kiosk    # + full-screen Chromium on the Pi's screen
+```
+
+`install.sh` does the following:
+
+* creates the system user `lyricue`;
+* copies the app to `/opt/lyricue-web` and builds a venv there;
+* writes `/etc/lyricue-web/config.toml` (only on first install);
+* generates the server key;
+* installs and starts `lyricue-web.service` (gunicorn on port 5000, one worker with 8 threads, with systemd hardening);
+* adds the `lyricue-web` command.
+
+With `--kiosk` it also installs `fonts-noto-cjk`, adds the kiosk script to the desktop user's labwc autostart (and to Wayfire's, if that config exists), and turns off screen blanking.
+
+Open **`http://<hostname>.local:5000/`**. mDNS comes from `avahi-daemon`, which Pi OS has by default.
+
+### 3. Sign in (on each browser)
+
+Open **Setup** (⚙ top right, or `/setup`). Enter the client ID, then **Sign in with Spotify**.
+
+Spotify only accepts HTTPS or loopback (`http://127.0.0.1:PORT`) redirect URIs, so `http://<pi-ip>:5000/callback` is rejected. How sign-in works depends on where the browser is:
+
+| Where the browser is | What happens |
+|---|---|
+| **On the Pi** (kiosk or desktop at `http://127.0.0.1:5000`) | Spotify redirects to `127.0.0.1:5000/callback`, which is this server, so sign-in completes automatically. |
+| **Any other LAN device** | Spotify opens in a new tab. After you approve, that tab goes to `http://127.0.0.1:5000/callback?code=…` and **fails to load** (127.0.0.1 is the phone itself). Copy that address, paste it on the setup page and tap **Finish sign-in**. The server checks `state` and the PKCE verifier from the encrypted cookie. This is the same trick as Lyricue. |
+| **HTTPS address** (`public_url` set, see below) | Normal automatic redirect. |
+
+The kiosk is a separate browser with its own cookie, so it signs in on its own. Use a touchscreen or plug in a keyboard and mouse once, open `http://127.0.0.1:5000/setup` and sign in. That's the automatic flow.
+
+`http://localhost:5000` is redirected to `http://127.0.0.1:5000`, because the cookie and the redirect URI must be on the same origin.
+
+### Serving at https://example.com/lyricue (gunicorn behind nginx or Caddy)
+
+The service runs **gunicorn** (`gunicorn -c gunicorn.conf.py app.wsgi:application`). To put it under a sub-path of an HTTPS site:
+
+1. `/etc/lyricue-web/config.toml`:
+
+   ```toml
+   host        = "127.0.0.1"                   # only reachable through the proxy ("0.0.0.0" keeps LAN access too)
+   port        = 5000
+   url_prefix  = "/lyricue"
+   public_url  = "https://example.com/lyricue"
+   trust_proxy = true                          # proxy on the same machine sends X-Forwarded-*
+   ```
+
+2. **nginx:** add the locations from `deploy/nginx-lyricue.conf` to the `server { listen 443 ssl; server_name example.com; }` block, and copy `deploy/lyricue-proxy.conf` to `/etc/nginx/snippets/`. **Caddy:** see `deploy/Caddyfile`.
+3. In the Spotify dashboard, add the redirect URI **`https://example.com/lyricue/callback`**.
+4. Run `sudo systemctl restart lyricue-web && sudo nginx -s reload`.
+
+Every device that opens `https://example.com/lyricue/` then signs in with a normal automatic redirect, with no copy-paste step.
+
+How the prefix works:
+
+* **Links and paths.** Page links, the JS API calls (`data-base` on `<body>`) and redirects all include `/lyricue`. The proxy can pass the full path (as in the shipped configs) or strip it and send `X-Forwarded-Prefix`; both work.
+* **Cookies.** They are scoped to `Path=/lyricue/`, so other apps on example.com never receive them. They're `Secure` because the proxy reports HTTPS.
+* **Admin and automatic sign-in.** A request that carries forwarding headers never counts as "on the Pi". Every proxied request reaches gunicorn from 127.0.0.1, and without this rule anyone on the internet could press *Forget all browsers*. Over HTTPS, use `sudo lyricue-web forget-all` instead.
+* **Direct access without the prefix still works.** Requests that go straight to gunicorn (`http://127.0.0.1:5000/`) are served at the root. If the server is a Pi with a screen, the kiosk keeps using `http://127.0.0.1:5000/?kiosk=1` and the loopback redirect URI. Keep both redirect URIs registered. If the server is a VPS, point any kiosk at `https://example.com/lyricue/?kiosk=1`.
+* **One worker, on purpose.** `gunicorn.conf.py` pins `workers = 1` with 8 threads. Token-refresh coordination, rate-limit backoff and the list of tracks seen for `/api/lyrics` live in process memory, and separate workers would split them.
+* **Logs.** Gunicorn's access log is off, and the nginx config turns off the access log for `/lyricue/callback`, so one-time OAuth codes aren't written to disk.
+
+**Public internet note:** anyone who can reach the page can enter *their own* Spotify client ID and use your Pi to look up lyrics. They never see your credentials, and your app's 5-user limit still applies to your client ID. If you want it private, put the location behind nginx `auth_basic`, Tailscale or an IP allow-list.
+
+### Optional: HTTPS without a domain
+
+You don't need this, but with HTTPS every device gets the automatic redirect. Two easy ways:
+
+* **Tailscale:** run `sudo tailscale serve --bg 5000`, which gives `https://<pi>.<tailnet>.ts.net`.
+* **Caddy** with a real domain: `lyrics.example.com { reverse_proxy 127.0.0.1:5000 }`.
+
+Then, in `/etc/lyricue-web/config.toml`:
+
+```toml
+public_url = "https://pi.your-tailnet.ts.net"
+trust_proxy = true        # proxy is on the same machine
+```
+
+Register `https://pi.your-tailnet.ts.net/callback` as a second redirect URI and restart the service (`sudo systemctl restart lyricue-web`). Cookies get the `Secure` flag automatically over HTTPS.
+
+## Pages
+
+* **`/`** is the lyrics screen. Dark and full screen, as on Lyricue:
+  * title (scrolls as a marquee if it's too long) and artists at the top;
+  * a 4-line window: previous line dim, **current line** large and white with a short fade-in, next two lines dim;
+  * a Spotify-green progress bar, the time, and a status footer: *Synced lyrics · LRCLIB*, *Paused · …*, *Lyrics not time-synced*, *Instrumental*, *No lyrics found* or *Looking up lyrics…*;
+  * message screens: *Set up Spotify*, *Sign in to Spotify*, *Nothing playing*, *Spotify error*, *Can't reach the Pi*.
+
+  It is responsive from phone portrait up to 800×480 and 1080p. `?kiosk=1` hides the cursor and the controls. After `idle_dim_minutes` (default 5) of nothing playing, the screen dims.
+* **`/setup`** has the client ID, sign-in (automatic or paste), status, the offset slider (stored in localStorage; not secret), **Clear credentials on this browser** and **Forget all browsers**.
+* **`/logout`** asks for confirmation, then clears this browser's cookies (`POST /logout`).
+* `/healthz` returns a JSON health check.
+
+| Phone | Setup |
+|---|---|
+| ![phone](docs/lyrics_phone_390x844.png) | ![setup](docs/setup_lan.png) |
+
+| 800×480 kiosk, plain lyrics | 1080p, Chinese |
+|---|---|
+| ![plain](docs/lyrics_plain_800x480.png) | ![cjk](docs/lyrics_desktop_cjk_1920x1080.png) |
+
+**CJK:** the CSS uses system fonts with a Noto Sans CJK fallback stack. On the kiosk, run `sudo apt install fonts-noto-cjk` (`--kiosk` does this for you). Phones and PCs already have CJK fonts.
+
+No build step and no CDNs: it's vanilla JS and CSS, so it works offline on the LAN.
+
+## Clearing and revoking access
+
+* **This browser:** Setup → *Clear credentials on this browser* (with confirmation), or `/logout`.
+* **Every browser at once:** Setup → *Forget all browsers*, or `sudo lyricue-web forget-all` over SSH. This rotates the server key, so no existing cookie can be decrypted any more. The running server notices the new key file immediately. By default the button only works from the Pi itself (`127.0.0.1`). Set `admin_from_lan = true` to allow it from other devices.
+* **At Spotify:** <https://www.spotify.com/account/apps/>. Removing your app there revokes every refresh token it has issued.
+
+## Configuration
+
+Settings come from `/etc/lyricue-web/config.toml` (see `config.example.toml`) and can be overridden by environment variables named `LYRICUE_<KEY>`. The config never contains credentials.
+
+| Key | Default | |
+|---|---|---|
+| `host` / `port` | `0.0.0.0` / `5000` | gunicorn bind address. If you change the port, change the loopback redirect URI too |
+| `poll_playing_ms` / `poll_idle_ms` | `3000` / `10000` | How often the browser polls |
+| `offset_ms` | `250` | Default lyric offset (positive shows lines earlier) |
+| `idle_dim_minutes` | `5` | `0` disables dimming |
+| `cache_size` / `cache_db` | `500` / `lyrics-cache.sqlite3` | Set `cache_db = ""` to keep the cache in memory only |
+| `data_dir` | `/var/lib/lyricue-web` | Server key and cache |
+| `url_prefix` | `""` | Sub-path, e.g. `/lyricue` |
+| `public_url`, `trust_proxy` | off | HTTPS address including the prefix; trust X-Forwarded-* from a local proxy |
+| `threads` | `8` | gunicorn threads (always 1 worker) |
+| `admin_from_lan` | `false` | Allow *Forget all browsers* from non-loopback clients |
+| `user_agent` | `Lyricue-Web/<ver> (…)` | Sent to LRCLIB |
+
+## Run it standalone: `python app.py`
+
+The quickest way to try it on any PC (Windows, macOS, Linux), with no install script, gunicorn or config file:
+
+```bash
+pip install -r requirements.txt
+python app.py --offline          # demo tracks: no Spotify account, no network
+python app.py                    # real Spotify (register http://127.0.0.1:5000/callback)
+python app.py --prefix /lyricue  # served at http://127.0.0.1:5000/lyricue/, like example.com
+```
+
+`app.py` runs the same app as production, on waitress, with defaults that suit a single PC:
+
+* it listens on **127.0.0.1 only** (add `--host 0.0.0.0` to let phones on the LAN connect);
+* the server key and lyrics cache go in **`data/` next to `app.py`**, whatever folder you run it from;
+* it **opens the page in your browser** once the server is up (`--no-browser` to skip).
+
+All `python -m app` options work: `--demo`, `--offline`, `--port`, `--prefix`, `--host`, `--data-dir`, `--config`, `-v`, and the `forget-all` / `genkey` commands. A `--config`, or `LYRICUE_*` environment variables, replace the standalone defaults. Spotify sign-in is automatic in a browser on the same PC. On Windows you can also double-click `app.py`, but it runs in real-Spotify mode; use `windows\run.bat` for a double-click demo.
+
+## Testing on Windows
+
+`python app.py` (above) is the simplest way. The scripts below also create a venv for you.
+
+Production runs on the Pi under gunicorn. Gunicorn needs Unix, so on Windows the same app runs on **waitress** instead. That's fine for testing: the code, pages and sign-in flows are identical. You need Python 3.11+ (from python.org, ticking *Add to PATH*, or `winget install Python.Python.3.12`).
+
+| | |
+|---|---|
+| Double-click `windows\run.bat` | Demo mode, offline: no Spotify account or network needed |
+| `windows\test.bat` | Runs the full pytest suite |
+| `windows\run.bat -Demo` | Demo plus 2 real songs looked up live on LRCLIB |
+| `windows\run.bat` with no `-Demo` from a terminal, e.g. `windows\run.bat -Port 5000` | Real Spotify. Open `http://127.0.0.1:5000/setup`; sign-in is **automatic** in a browser on the same PC |
+| `windows\run.bat -Prefix /lyricue` | Served at `http://127.0.0.1:5000/lyricue/`, like example.com |
+| `windows\run.bat -Lan` | Listen on all interfaces so phones on the LAN can connect (Windows Firewall will ask) |
+| `windows\run.bat -ForgetAll` | Rotate the server key |
+
+`run.ps1` creates `.venv-win\` in the project folder on first run and reinstalls only when `requirements*.txt` change. The server key and lyrics cache go in `%LOCALAPPDATA%\LyricueWeb`. On Windows `chmod 0600` doesn't apply, so the key file's ACL is limited to your user with `icacls`.
+
+For real-Spotify testing, register the redirect URI the setup page shows. That's `http://127.0.0.1:5000/callback`, or `http://127.0.0.1:5000/lyricue/callback` with `-Prefix /lyricue`. A Spotify app can hold all of these alongside `https://example.com/lyricue/callback`.
+
+**CI:** `.github/workflows/tests.yml` runs the suite on Ubuntu and Windows (Python 3.11 and 3.13), and also runs `windows\run.ps1 -Test` on Windows, on every push. `.gitattributes` keeps `*.sh` files LF and `*.ps1`/`*.bat` files CRLF whatever OS checks the repo out, so `install.sh` doesn't break after a Windows checkout.
+
+## Demo mode (no Spotify account)
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements-dev.txt
+python -m app --demo --port 5000 --data-dir ./data      # + 2 real songs looked up live on LRCLIB
+python -m app --offline --port 5000 --data-dir ./data   # demo tracks only, no network
+# under gunicorn and a prefix, like production:
+LYRICUE_DEMO=offline LYRICUE_URL_PREFIX=/lyricue LYRICUE_DATA_DIR=./data gunicorn -c gunicorn.conf.py app.wsgi:application
+```
+
+`python -m app` uses waitress, which is fine for development and the demo. The service uses gunicorn.
+
+The demo plays the Lyricue demo tracks: fictional songs with original lyrics covering synced English, synced Chinese, plain-only, instrumental and not-found cases. Without `--offline` it also plays two real songs whose lyrics are fetched live from LRCLIB. Use the controls at the top right or the keyboard: `←`/`→` seek 5 s, `space` pause, `N`/`P` next or previous track, `S` toggle "nothing playing".
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+| Path | |
+|---|---|
+| `app/lrc.py` | LRC parser, title cleaning, active-line search (port of `lrc_parse.h`) |
+| `app/lyrics.py` | LRCLIB client + selection logic (port of `lyrics.cpp`), cache, background lookups |
+| `app/spotify.py` | PKCE helpers, token exchange/refresh, currently-playing parsing |
+| `app/crypto.py` | Server key file + Fernet seal/open |
+| `app/session.py` | Cookie session, token broker (refresh, rotation, concurrency) |
+| `app/demo.py` | Demo player + canned LRCLIB answers (port of `sim/demo.cpp`) |
+| `app.py` | Standalone entry point (`python app.py`) |
+| `app/__init__.py` | Flask routes, prefix middleware |
+| `app/wsgi.py`, `gunicorn.conf.py` | gunicorn entry point + settings (1 worker, gthread, no access log) |
+| `deploy/` | nginx / Caddy configs for `https://example.com/lyricue` |
+| `app/templates`, `app/static` | Pages, `lyrics.js`, `setup.js`, `style.css` |
+| `tests/` | pytest: parser, title cleaning, active line, LRCLIB selection (mocked HTTP), cookie encrypt/decrypt + tamper rejection, token refresh, PKCE, routes, prefix/proxy, and a smoke test that starts the real server |
+| `windows/` | `run.ps1`, `run.bat`, `test.bat` |
+| `.github/workflows/tests.yml` | CI on Ubuntu + Windows |
+| `install.sh`, `lyricue-web.service`, `kiosk/` | Pi deployment |
+
+Logs: `journalctl -u lyricue-web -f`. Gunicorn's access log is off and `urllib3` logging is kept at WARNING, so OAuth codes never end up in the journal.
+
+## Security notes
+
+* **Use the HTTPS address** (`https://example.com/lyricue`) where you can. Cookies are encrypted either way, but **direct LAN access on port 5000 is plain HTTP**. Anyone who can sniff your Wi-Fi traffic could capture a cookie and replay it against this Pi, and while they can reach the Pi it would let them read what's playing. The tokens inside are encrypted, so they can't be used against Spotify directly, and the scopes are read-only (`user-read-currently-playing user-read-playback-state`). Use HTTPS (Tailscale/Caddy) if your network isn't trusted.
+* **Anyone with the browser profile has the session.** Use *Clear credentials* on shared computers.
+* **The server key decrypts every cookie.** It lives in `/var/lib/lyricue-web/server.key` (0600, owned by `lyricue`). Whoever has root on the Pi plus a copy of a cookie could read the tokens in it. Rotating the key (*Forget all browsers*) invalidates every cookie. Revoking the app at spotify.com/account/apps invalidates the tokens themselves.
+* While someone is signing in, the one-time authorization code appears in the browser's address bar and history. It expires within minutes and is useless without the PKCE verifier from the encrypted cookie.
+* The lyrics cache is shared between users and contains no credentials. A lyrics lookup needs a track that a signed-in browser has already reported, so the server isn't an open LRCLIB proxy.
+
+## Credits
+
+Lyrics come from [LRCLIB](https://lrclib.net), a free and open lyrics database. Playback state comes from the Spotify Web API. This project isn't affiliated with or endorsed by Spotify or LRCLIB.

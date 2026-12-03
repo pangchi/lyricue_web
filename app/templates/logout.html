@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lyricue · Clear credentials</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ version }}">
+</head>
+<body class="setup-page">
+<main>
+  <h1><span class="dot"></span>Clear credentials?</h1>
+  <section class="card">
+    <p>This deletes the Spotify client ID and sign-in stored in <b>this browser</b>. Other browsers and devices stay signed in.</p>
+    <form method="post" action="{{ url_for('logout') }}">
+      <div class="row">
+        <button class="danger" type="submit">Clear credentials</button>
+        <a class="btn secondary" href="{{ url_for('setup') }}">Cancel</a>
+      </div>
+    </form>
+  </section>
+</main>
+</body>
+</html>

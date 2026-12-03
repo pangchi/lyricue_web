@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0b0b">
+<title>Lyricue · Setup</title>
+<link rel="icon" href="{{ url_for('static', filename='icon.svg') }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ version }}">
+</head>
+<body data-base="{{ request.script_root }}" class="setup-page" data-default-offset="{{ default_offset }}" data-mode="{{ mode }}">
+<main>
+  <div class="top-links">
+    <a href="{{ url_for('index') }}">← Lyrics</a>
+    <span class="note">v{{ version }}</span>
+  </div>
+  <h1><span class="dot"></span>Lyricue setup</h1>
+  <p class="sub">Synced lyrics for whatever your Spotify account is playing. Each browser signs in on its own; the Pi stores no Spotify credentials.</p>
+
+  {% if ok %}<div class="msg ok">Signed in to Spotify on this browser. <a href="{{ url_for('index') }}">Open the lyrics →</a></div>{% endif %}
+  {% if message %}<div class="msg info">{{ message }}</div>{% endif %}
+  <div id="flash" class="msg" hidden></div>
+
+  {% if demo %}
+  <section class="card">
+    <h2>Demo mode</h2>
+    <p>This server runs with <code>--demo</code>: playback is simulated with the Lyricue demo tracks, so no Spotify account is needed. Spotify sign-in is disabled. Restart without <code>--demo</code> to use your account.</p>
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>Status on this browser</h2>
+    <div class="row">
+      {% if demo %}<span class="pill demo">Demo playback</span>{% endif %}
+      {% if signed_in %}<span class="pill ok">● Signed in to Spotify</span>
+      {% elif has_client %}<span class="pill warn">● Not signed in</span>
+      {% else %}<span class="pill warn">● No client ID yet</span>{% endif %}
+      {% if has_client %}<span class="pill">Client ID <span class="mono">{{ client_masked }}</span></span>{% endif %}
+    </div>
+  </section>
+
+  {% if not demo %}
+  <section class="card">
+    <h2>1 · Create a Spotify app (once, on any computer)</h2>
+    <ol>
+      <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a> and create an app. Tick <b>Web API</b>.</li>
+      <li>Add this <b>Redirect URI</b> exactly:
+        {% for u in redirect_uris %}
+        <div class="uri"><code>{{ u }}</code><button class="small secondary" type="button" data-copy="{{ u }}">Copy</button></div>
+        {% endfor %}
+      </li>
+      <li>Copy the app's <b>Client ID</b> into the box below. No client secret is needed: Lyricue uses PKCE.</li>
+      <li>Development Mode: the app owner needs Spotify <b>Premium</b>, one Development Mode app per developer, and at most <b>5 users</b>. Add other people's Spotify accounts under <i>User Management</i>.</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>2 · Client ID</h2>
+    <form id="cid-form" autocomplete="off">
+      <div class="field">
+        <label for="cid">Spotify client ID {% if has_client %}(saved: <span class="mono">{{ client_masked }}</span>; enter a new one to change it){% endif %}</label>
+        <input id="cid" type="text" inputmode="latin" spellcheck="false" autocapitalize="off" placeholder="32 characters from the app's dashboard">
+      </div>
+      <button type="submit">Save client ID</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>3 · Sign in</h2>
+    {% if mode == 'auto' %}
+      <p>This browser is on the Pi itself (<code>127.0.0.1</code>), so sign-in completes automatically.</p>
+      <a class="btn{% if not has_client %} disabled{% endif %}" href="{{ url_for('login') }}" {% if not has_client %}aria-disabled="true"{% endif %}>Sign in with Spotify</a>
+    {% elif mode == 'https' %}
+      <p>HTTPS is set up for this address, so sign-in completes automatically.</p>
+      <a class="btn" href="{{ url_for('login') }}">Sign in with Spotify</a>
+    {% else %}
+      <p>Spotify only accepts HTTPS or <code>127.0.0.1</code> redirect addresses, so from this device it takes one copy-paste:</p>
+      <ol>
+        <li>Tap <b>Sign in with Spotify</b>. It opens in a new tab.</li>
+        <li>Approve. The tab then goes to <code>{{ redirect_uri }}?code=…</code> and <b>fails to load</b>. That's expected.</li>
+        <li>Copy the full address from that tab's address bar, come back here, paste it below and tap <b>Finish sign-in</b>.</li>
+      </ol>
+      <div class="row"><a class="btn" id="login-btn" href="{{ url_for('login') }}" target="_blank" rel="noopener">Sign in with Spotify</a></div>
+      <form id="paste-form" autocomplete="off">
+        <div class="field">
+          <label for="paste">Address of the page that failed to load</label>
+          <textarea id="paste" spellcheck="false" autocapitalize="off" placeholder="http://127.0.0.1:{{ cfg.port }}/callback?code=…&amp;state=…"></textarea>
+        </div>
+        <button type="submit">Finish sign-in</button>
+        <p class="note">The code in that address works once and expires within minutes, so finish soon after approving.</p>
+      </form>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>Lyrics timing</h2>
+    <p class="note">Positive values show each line earlier. Saved in this browser only.</p>
+    <div class="slider">
+      <input id="offset" type="range" min="-2000" max="2000" step="50" aria-label="Lyrics offset">
+      <output id="offset-out" for="offset"></output>
+      <button class="small secondary" id="offset-reset" type="button">Reset</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Clear credentials</h2>
+    <p>Deletes this browser's Lyricue cookies (client ID and Spotify tokens). Other browsers stay signed in.</p>
+    <button class="danger" id="clear-btn" type="button">Clear credentials on this browser</button>
+    <p class="note">To cut off every device, revoke <i>your app</i> at <a href="https://www.spotify.com/account/apps/" target="_blank" rel="noopener">spotify.com/account/apps</a>.</p>
+    <details>
+      <summary>Forget all browsers (admin)</summary>
+      <p>Rotates the Pi's server key, so no existing cookie can be read any more and every browser has to sign in again.
+      {% if not admin %}Only available from the Pi itself (<code>http://127.0.0.1:{{ cfg.port }}/setup</code>), or run <code>sudo lyricue-web forget-all</code> over SSH.{% endif %}</p>
+      <button class="danger" id="forget-all-btn" type="button" {% if not admin %}disabled{% endif %}>Forget all browsers</button>
+    </details>
+  </section>
+
+  <p class="note">The lyrics screen also works full screen: add <code>?kiosk=1</code> to hide the cursor and controls.</p>
+</main>
+<script src="{{ url_for('static', filename='setup.js') }}?v={{ version }}"></script>
+</body>
+</html>

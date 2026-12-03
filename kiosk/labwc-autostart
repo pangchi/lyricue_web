@@ -1,0 +1,3 @@
+# Append to ~/.config/labwc/autostart of the desktop user (Raspberry Pi OS Bookworm, labwc).
+# install.sh --kiosk does this for you.
+/opt/lyricue-web/kiosk/lyricue-kiosk.sh &

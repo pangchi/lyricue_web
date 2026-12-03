@@ -1,0 +1,103 @@
+# Changelog
+
+All notable changes to this project are documented here.
+
+## [0.2.2] - 2026-12-02
+
+### Added
+- **`app.py`, a standalone entry point:** `python app.py [--demo|--offline] [--port N] [--prefix /lyricue]`.
+  - Defaults: listens on 127.0.0.1 only, keeps its data in `data/` next to `app.py` (from any working directory), and opens the page in the browser once the server answers (`--no-browser` to skip).
+  - `--config` and `LYRICUE_*` variables replace those defaults.
+  - It checks for Python 3.11+ and prints a pip command if a dependency is missing.
+- `--prefix` option for `python -m app` / `app.py`.
+- 2 tests (77 total): `app.py` started from another folder under a prefix, and its defaults and browser opening (mocked).
+
+### Changed
+- The startup log line includes the URL prefix.
+
+## [0.2.1] - 2026-12-01
+
+### Added
+- **Windows testing support:**
+  - `windows\run.ps1` finds Python 3.11+ (`py -3`, `python` or `python3`), creates `.venv-win`, and reinstalls only when the requirements change. Options: `-Demo`, `-Offline`, `-Prefix`, `-Port`, `-Lan`, `-Test` and `-ForgetAll`.
+  - `run.bat` (double-click for the offline demo) and `test.bat`.
+- The server key file's ACL is limited to the current user with `icacls` on Windows, where `chmod 0600` has no effect. This is best effort.
+- `tests/test_smoke.py` starts the real server (`python -m app --offline`) in a subprocess and checks pages, API, CJK JSON, CSRF, cookies, the prefix and `forget-all` over real HTTP, on any OS.
+- `.github/workflows/tests.yml`: pytest on Ubuntu and Windows (Python 3.11 and 3.13), a JS syntax check, and `windows\run.ps1 -Test`.
+- `.gitattributes`: LF for shell scripts and the service file, CRLF for `.ps1`/`.bat`.
+- `LyricsCache.close()`.
+- 75 tests in total.
+
+### Changed
+- `gunicorn` is only installed on non-Windows systems (environment marker in `requirements.txt`).
+
+### Fixed
+- **Sign-in under a URL prefix on 127.0.0.1** (a Windows run with `-Prefix /lyricue`, or a kiosk at `http://127.0.0.1:5000/lyricue/`). The loopback redirect went to `/callback`, outside the `/lyricue/` cookie path, so the sign-in cookie wasn't sent and sign-in failed. The loopback redirect URI now includes the prefix the browser is using, and the setup page shows the URI to register.
+
+## [0.2.0] - 2026-12-01
+
+### Added
+- **gunicorn deployment:** `app/wsgi.py` (`app.wsgi:application`) and `gunicorn.conf.py`:
+  - one gthread worker, so in-memory token and backoff state stays consistent;
+  - bind address from config;
+  - no access log, so OAuth codes aren't written to disk;
+  - `LYRICUE_DEMO=1|offline` for demo mode.
+- **Sub-path support** with the `url_prefix` setting (e.g. `/lyricue`). It works whether the proxy passes the full path or strips it and sends `X-Forwarded-Prefix`. Direct requests without the prefix (the kiosk on `127.0.0.1:5000`) are still served at the root.
+- `deploy/nginx-lyricue.conf`, `deploy/lyricue-proxy.conf` and `deploy/Caddyfile` for `https://example.com/lyricue`.
+- 7 tests for the prefix and reverse-proxy behaviour (69 total).
+
+### Changed
+- `lyricue-web.service` runs gunicorn instead of waitress. `python -m app` still uses waitress for development and the demo.
+- Cookies are scoped to the prefix path (`Path=/lyricue/`).
+- `public_url` may include a path (`https://example.com/lyricue`). The redirect URI becomes `<public_url>/callback`.
+- The JS calls the API through a `data-base` prefix.
+- `install.sh` also copies `gunicorn.conf.py` and `deploy/`.
+
+### Security
+- A request that came through a reverse proxy (any `X-Forwarded-*` or `Forwarded` header) never counts as "on the Pi". Otherwise every proxied request, which arrives from 127.0.0.1, could use *Forget all browsers* or trigger the loopback sign-in flow.
+
+### Fixed
+- `lyrics.js` logs code errors to the console instead of treating them as network failures.
+
+## [0.1.0] - 2026-12-01
+
+First release: the Raspberry Pi / browser port of the ESP32-S3 project Lyricue (v0.3.3).
+
+### Added
+- **Flask app served by waitress** on port 5000. It polls Spotify's `currently-playing` endpoint for each browser, and the browser extrapolates the playback position between polls (3 s while playing, 10 s when idle) with a configurable offset (default +250 ms).
+- **Spotify sign-in with Authorization Code + PKCE.** No client secret is used.
+- **Credentials live only in the browser,** in a Fernet-encrypted, authenticated cookie (`HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS, 1 year, renewed while in use).
+  - The server key is generated on first run (0600).
+  - Rotated refresh tokens are always saved back to the cookie.
+  - Concurrent refreshes from several tabs are merged into one, in memory only.
+- **Redirect URI handling:**
+  - automatic sign-in on the Pi itself (`http://127.0.0.1:5000/callback`);
+  - copy-paste flow from other LAN devices, with `state` + PKCE verification;
+  - optional `public_url` for HTTPS (Tailscale/Caddy).
+- **LRCLIB lookup ported from `lyrics.cpp`:**
+  - lookup order: exact → cleaned title → search, picking the closest duration within 5 s, synced before plain;
+  - background lookups;
+  - a shared cache (in memory plus SQLite) that never stores errors and re-checks *not found* daily.
+- Ports of `lrc_parse.h` to Python (LRC parser, title cleaning, active-line search) and to JS (active line).
+- **Lyrics page** with the Lyricue layout: marquee title, 4-line window with fade-in, progress bar, status footer and message screens. It is responsive from phone to 1080p, supports `?kiosk=1` and idle dimming, and uses a Noto Sans CJK font fallback.
+- **Setup page:**
+  - client ID entry and the redirect URIs to register;
+  - sign-in (automatic or paste);
+  - offset slider (localStorage);
+  - *Clear credentials on this browser*;
+  - *Forget all browsers*, which rotates the server key (loopback only by default).
+- `/logout` (confirmation page + POST) and `/healthz`.
+- **Error handling:**
+  - Spotify 204, podcasts and ads are treated as "Nothing playing";
+  - on a 401, one forced refresh and a retry;
+  - on a 429, per-client backoff using `Retry-After`;
+  - timeouts never stop the poll loop.
+- **Security:** CSRF guard (custom header + Origin check), strict CSP with no inline scripts, `no-store` on API responses, and no tokens in logs, URLs, HTML or JS.
+- `--demo` / `--offline` mode with the Lyricue demo tracks (plus two real songs looked up live), with on-screen and keyboard controls.
+- **Deployment:**
+  - `install.sh` (venv, `lyricue` system user, config, server key, hardened systemd unit, `lyricue-web` CLI);
+  - `--kiosk` (Chromium on labwc/Wayfire, `fonts-noto-cjk`, screen blanking off);
+  - `--uninstall`.
+- CLI commands: `serve`, `genkey`, `forget-all`.
+- pytest suite (62 tests): parser, title cleaning, active line, LRCLIB selection (mocked HTTP), cache, cookie encryption and tamper rejection, key rotation, PKCE (RFC 7636 vector), token refresh and rotation, sign-in flows, rate limiting and demo mode.
+- README with setup, security notes and screenshots.

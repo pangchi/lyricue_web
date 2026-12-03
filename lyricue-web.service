@@ -1,0 +1,40 @@
+[Unit]
+Description=Lyricue Web - synced Spotify lyrics
+Documentation=file:///opt/lyricue-web/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=lyricue
+Group=lyricue
+WorkingDirectory=/opt/lyricue-web
+Environment=LYRICUE_CONFIG=/etc/lyricue-web/config.toml
+Environment=LYRICUE_DATA_DIR=/var/lib/lyricue-web
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/lyricue-web/venv/bin/gunicorn -c /opt/lyricue-web/gunicorn.conf.py app.wsgi:application
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+
+# The server key lives here (0700 dir, 0600 file)
+StateDirectory=lyricue-web
+StateDirectoryMode=0700
+UMask=0077
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/lyricue-web
+
+[Install]
+WantedBy=multi-user.target

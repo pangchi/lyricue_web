@@ -1,0 +1,5 @@
+Flask>=3.0,<4
+waitress>=3.0,<4          # python -m app (dev, demo, Windows)
+gunicorn>=22,<24; sys_platform != "win32"   # production on Linux (gunicorn.conf.py)
+cryptography>=42
+requests>=2.31,<3
