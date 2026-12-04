@@ -11,6 +11,7 @@
 <body data-base="{{ request.script_root }}" class="lyrics-page{% if kiosk %} kiosk{% endif %}"
       data-poll-playing="{{ cfg.poll_playing_ms }}" data-poll-idle="{{ cfg.poll_idle_ms }}"
       data-offset="{{ cfg.offset_ms }}" data-idle-dim="{{ cfg.idle_dim_minutes }}"
+      data-resume="{{ cfg.browse_resume_s }}" data-pace="{{ cfg.plain_pace_s }}"
       data-demo="{{ '1' if demo else '0' }}" data-version="{{ version }}">
 <main id="screen">
   <header id="head">
@@ -18,11 +19,18 @@
     <div id="artist" class="artist"></div>
   </header>
 
-  <section id="lyrics" aria-live="polite">
-    <div id="l-prev" class="line prev"></div>
-    <div id="l-cur" class="line cur"></div>
-    <div id="l-next1" class="line next"></div>
-    <div id="l-next2" class="line next2"></div>
+  <section id="lyrics">
+    <div id="msg" class="msg-box">
+      <div id="msg-big" class="msg-big"></div>
+      <div id="msg-small" class="msg-small"></div>
+    </div>
+    <div id="viewport" class="viewport" hidden tabindex="0" aria-label="Lyrics. Swipe, scroll or use the arrow keys to browse.">
+      <div id="lines" class="lines"></div>
+    </div>
+    <button id="live-pill" class="live-pill" type="button" hidden>
+      <span class="ring" aria-hidden="true"></span><span id="live-pill-text">Back to live</span>
+    </button>
+    <div id="sr-now" class="sr-only" aria-live="polite"></div>
   </section>
 
   <footer id="foot">
@@ -48,6 +56,7 @@
   </nav>
   <div id="dim" class="dim"></div>
 </main>
+<script src="{{ url_for('static', filename='lyrics-core.js') }}?v={{ version }}"></script>
 <script src="{{ url_for('static', filename='lyrics.js') }}?v={{ version }}"></script>
 </body>
 </html>

@@ -1,43 +1,61 @@
 /* Lyricue Web: lyrics screen.
  * Polls /api/state, extrapolates the playback position locally between polls
- * (progress + (now - fetchedAt) while playing) and shows a 4-line window.
+ * (progress + (now - fetchedAt) while playing) and shows the lyrics as a list that
+ * keeps the current line in focus. The list can be swiped / scrolled / arrow-keyed:
+ * synced lyrics return to the live line after a few idle seconds; unsynced lyrics
+ * carry on at their pace from wherever they were left.
  * No credentials ever reach this script: the session cookie is HttpOnly. */
 (function () {
   "use strict";
 
+  const C = window.LyricueCore;
   const body = document.body;
   const CFG = {
     pollPlaying: +body.dataset.pollPlaying || 3000,
     pollIdle: +body.dataset.pollIdle || 10000,
     defaultOffset: +body.dataset.offset || 0,
     idleDimMs: (+body.dataset.idleDim || 0) * 60000,
+    defaultResumeS: body.dataset.resume !== undefined && body.dataset.resume !== "" ? +body.dataset.resume : 6,
+    defaultPaceS: +body.dataset.pace || 0,
     demo: body.dataset.demo === "1",
     version: body.dataset.version || "",
   };
   const BASE = body.dataset.base || "";        // e.g. "/lyricue" when served under a prefix
-  const BREAK = "• • •";
+  const FOCUS_AT = 0.36;                       // focus line sits at 36% of the lyric area's height
   const $ = (id) => document.getElementById(id);
   const el = {
     title: $("title"), titleT: document.querySelector("#title .t"), artist: $("artist"),
-    prev: $("l-prev"), cur: $("l-cur"), next1: $("l-next1"), next2: $("l-next2"),
-    bar: $("bar"), fill: $("bar-fill"), icon: $("status-icon"), status: $("status-text"),
-    time: $("time"), lyrics: $("lyrics"),
+    lyrics: $("lyrics"), msg: $("msg"), msgBig: $("msg-big"), msgSmall: $("msg-small"),
+    viewport: $("viewport"), lines: $("lines"), pill: $("live-pill"), pillText: $("live-pill-text"),
+    srNow: $("sr-now"),
+    bar: $("bar"), fill: $("bar-fill"), icon: $("status-icon"), status: $("status-text"), time: $("time"),
   };
+  const reduceMotion = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  function offsetMs() {
+  // per-browser settings (setup page), not secret
+  function stored(key, fallback) {
     try {
-      const v = localStorage.getItem("lyricue.offset");
+      const v = localStorage.getItem(key);
       if (v !== null && v !== "" && !isNaN(+v)) return +v;
     } catch (e) { /* storage disabled */ }
-    return CFG.defaultOffset;
+    return fallback;
   }
+  const offsetMs = () => stored("lyricue.offset", CFG.defaultOffset);
+  const resumeMs = () => Math.max(1, stored("lyricue.resume", CFG.defaultResumeS)) * 1000;
+  const paceS = () => Math.max(0, stored("lyricue.pace", CFG.defaultPaceS));
 
   // ---- state ---------------------------------------------------------------
   const S = {
     status: "starting", message: "", track: null,
     progress: 0, playing: false, fetchedAt: 0,
     lyricsKey: "", lyricsKind: "loading", lines: [], times: [],
-    netFail: 0, lastActive: Date.now(), offset: offsetMs(),
+    netFail: 0, lastActive: Date.now(), offset: offsetMs(), resumeMs: resumeMs(), paceS: paceS(),
+  };
+  // browsing: the user has moved the list away from where it would be
+  const B = {
+    active: false, focus: 0, last: 0, holding: false,
+    plainAnchor: null,          // unsynced lyrics: { line, at } after the user moved them
+    lastTap: 0,
   };
   let pollTimer = null, lyricsTimer = null, lyricsTries = 0;
 
@@ -83,7 +101,7 @@
       S.playing = !!j.is_playing;
       S.fetchedAt = now;
       S.lastActive = Date.now();
-      if (changed) { S.lines = []; S.times = []; S.lyricsKey = ""; }
+      if (changed) { S.lines = []; S.times = []; S.lyricsKey = ""; resetBrowse(); }
       handleLyrics(j.lyrics);
     } else if (j.status === "idle" || j.status === "signed_out" || j.status === "no_client") {
       S.track = null; S.playing = false;
@@ -121,13 +139,13 @@
       S.lyricsKind = j.kind;
       S.lines = (j.lines || []).map((l) => l[1]);
       S.times = (j.lines || []).map((l) => l[0]);
-      drawn.idx = null;
+      resetBrowse();
     } catch (e) {
       if (++lyricsTries < 40) lyricsTimer = setTimeout(() => fetchLyrics(key), 2000);
     }
   }
 
-  // ---- position + lyrics math ---------------------------------------------
+  // ---- position ------------------------------------------------------------
   function position() {
     if (!S.track) return 0;
     let p = S.progress + (S.playing ? performance.now() - S.fetchedAt : 0);
@@ -135,20 +153,8 @@
     return Math.max(0, p);
   }
 
-  // last line with start <= ms, or -1 (same as lrc.active_index)
-  function activeIndex(times, ms) {
-    let lo = 0, hi = times.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (times[mid] <= ms) lo = mid + 1; else hi = mid; }
-    return lo - 1;
-  }
-
-  function fmt(ms) {
-    const s = Math.floor(ms / 1000);
-    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-  }
-
-  // ---- drawing -------------------------------------------------------------
-  const drawn = { mode: "", msg: "", key: "", idx: null, kind: "", status: "", time: "", bar: -1 };
+  // ---- drawing: header + footer --------------------------------------------
+  const drawn = { mode: "", msg: "", key: "", status: "", time: "", bar: -1 };
 
   function setText(node, s) { if (node.textContent !== s) node.textContent = s; }
 
@@ -166,42 +172,208 @@
     });
   }
 
-  function lines4(a, b, c, d) {
-    setText(el.prev, a || ""); setText(el.cur, b || "");
-    setText(el.next1, c || ""); setText(el.next2, d || "");
-  }
-
-  function showMessage(big, small) {
-    if (drawn.mode !== "msg" || drawn.msg !== big + "|" + small) {
-      setTitle(""); setText(el.artist, "");
-      el.lyrics.className = "message";
-      lines4("", big, small, "");
-      drawn.mode = "msg"; drawn.msg = big + "|" + small; drawn.idx = null; drawn.key = "";
+  function showMessage(big, small, keepHeader) {
+    const sig = big + "|" + small;
+    if (drawn.mode !== "msg" || drawn.msg !== sig) {
+      if (!keepHeader) { setTitle(""); setText(el.artist, ""); drawn.key = ""; }
+      setText(el.msgBig, big); setText(el.msgSmall, small || "");
+      el.msg.hidden = false; el.viewport.hidden = true; el.pill.hidden = true;
+      drawn.mode = "msg"; drawn.msg = sig; L.sig = "";
+      setText(el.srNow, big);
     }
-    el.bar.hidden = true;
-    setText(el.time, "");
-    el.icon.className = "icon";
-    setText(el.status, "Lyricue Web v" + CFG.version + "  ·  " + location.host + (CFG.demo ? "  ·  demo" : ""));
+    if (!keepHeader) {
+      el.bar.hidden = true;
+      setText(el.time, "");
+      el.icon.className = "icon";
+      setText(el.status, "Lyricue Web v" + CFG.version + "  ·  " + location.host + (CFG.demo ? "  ·  demo" : ""));
+    }
   }
 
-  function fadeIn(node) {
-    node.classList.remove("fade");
-    void node.offsetWidth;          // restart the animation
-    node.classList.add("fade");
+  // ---- drawing: the lyric list ---------------------------------------------
+  const L = { sig: "", view: null, kind: "", focus: -1, now: -1, ty: 0, centers: [], browsing: false };
+
+  function buildList(kind) {
+    L.view = C.displayLines(S.lines, S.times, kind);
+    L.kind = kind;
+    const frag = document.createDocumentFragment();
+    L.view.texts.forEach((t, i) => {
+      const d = document.createElement("div");
+      d.className = "ln far";
+      d.textContent = t;
+      d.dataset.i = i;
+      if (kind === "synced") d.dataset.t = C.fmt(L.view.times[i]);
+      frag.appendChild(d);
+    });
+    el.lines.replaceChildren(frag);
+    el.lines.classList.toggle("plain", kind === "plain");
+    el.lines.classList.add("instant");             // no glide when a new song appears
+    L.focus = -1; L.now = -1;
+    el.msg.hidden = true; el.viewport.hidden = false;
   }
 
+  function measure() {
+    L.centers = Array.from(el.lines.children, (n) => n.offsetTop + n.offsetHeight / 2);
+  }
+
+  function anchorY() { return el.viewport.clientHeight * FOCUS_AT; }
+
+  function tyFor(i) {
+    measure();
+    return anchorY() - (L.centers[i] !== undefined ? L.centers[i] : 0);
+  }
+
+  function setTy(ty) {
+    L.ty = ty;
+    el.lines.style.transform = "translate3d(0," + ty.toFixed(1) + "px,0)";
+  }
+
+  /** Style lines by distance from the focus line; mark the live line while browsing. */
+  function setFocus(focus, nowLine, browsing, advanced) {
+    const kids = el.lines.children;
+    if (focus !== L.focus || browsing !== L.browsing) {
+      for (let i = 0; i < kids.length; i++) {
+        const d = Math.abs(i - focus);
+        const cls = d === 0 ? "d0" : d === 1 ? "d1" : d === 2 ? "d2" : "far";
+        const n = kids[i];
+        if (!n.classList.contains(cls)) {
+          n.classList.remove("d0", "d1", "d2", "far");
+          n.classList.add(cls);
+        }
+      }
+      if (advanced && !browsing && L.kind === "synced" && !reduceMotion && kids[focus]) {
+        const n = kids[focus];
+        n.classList.remove("fade"); void n.offsetWidth; n.classList.add("fade");
+      }
+      if (kids[focus]) setText(el.srNow, kids[focus].textContent);
+    }
+    if (nowLine !== L.now || browsing !== L.browsing) {
+      if (kids[L.now]) kids[L.now].classList.remove("now");
+      if (browsing && L.kind === "synced" && kids[nowLine]) kids[nowLine].classList.add("now");
+      L.now = nowLine;
+    }
+    if (focus !== L.focus || browsing !== L.browsing) {
+      L.focus = focus;
+      L.browsing = browsing;
+      el.viewport.classList.toggle("browsing", browsing);
+      if (!B.holding) setTy(tyFor(focus));
+    }
+    if (el.lines.classList.contains("instant")) {
+      requestAnimationFrame(() => requestAnimationFrame(() => el.lines.classList.remove("instant")));
+    }
+  }
+
+  /** Where the list would be without the user: the live synced line, or the paced plain line. */
+  function naturalLine(pos) {
+    if (L.kind === "synced") return C.syncedIndex(L.view, pos + S.offset);
+    const dur = (S.track && S.track.duration_ms) || 0;
+    return C.plainIndex(L.view.texts.length, dur, pos, S.paceS, B.plainAnchor);
+  }
+
+  // ---- browsing ------------------------------------------------------------
+  function resetBrowse() {
+    B.active = false; B.holding = false; B.plainAnchor = null;
+    L.sig = "";                                   // rebuild the list on the next frame
+  }
+
+  function browseTo(i) {
+    if (!L.view || !L.view.texts.length) return;
+    B.active = true;
+    B.last = performance.now();
+    B.focus = Math.max(0, Math.min(L.view.texts.length - 1, i));
+    L.focus = -1;                                 // force restyle + move
+  }
+
+  function backToLive(resetPlain) {
+    if (!B.active && !resetPlain) return;
+    if (L.kind === "plain") {
+      // unsynced: carry on at the chosen pace from where the user left the list
+      B.plainAnchor = resetPlain ? null : (B.active ? { line: B.focus, at: position() } : B.plainAnchor);
+    }
+    B.active = false; B.holding = false;
+    L.focus = -1;
+  }
+
+  // touch / mouse drag
+  let drag = null;
+  el.viewport.addEventListener("pointerdown", (e) => {
+    if (!L.view || e.button > 0) return;
+    el.viewport.setPointerCapture(e.pointerId);
+    measure();
+    drag = { id: e.pointerId, y0: e.clientY, ty0: L.ty, lastY: e.clientY, lastT: e.timeStamp, v: 0, moved: false };
+    B.holding = true;
+    el.lines.classList.add("dragging");
+  });
+  el.viewport.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dy = e.clientY - drag.y0;
+    if (Math.abs(dy) > 6) drag.moved = true;
+    if (!drag.moved) return;
+    if (!B.active) { B.active = true; B.focus = L.focus; }
+    B.last = performance.now();
+    const ay = anchorY();
+    const maxTy = ay - L.centers[0], minTy = ay - L.centers[L.centers.length - 1];
+    setTy(C.rubberBand(drag.ty0 + dy, minTy, maxTy));
+    const dt = Math.max(1, e.timeStamp - drag.lastT);
+    drag.v = 0.8 * ((e.clientY - drag.lastY) / dt) + 0.2 * drag.v;
+    drag.lastY = e.clientY; drag.lastT = e.timeStamp;
+  });
+  function endDrag(e) {
+    if (!drag || (e && e.pointerId !== drag.id)) return;
+    el.lines.classList.remove("dragging");
+    const wasDrag = drag.moved;
+    const v = e && e.timeStamp - drag.lastT < 80 ? drag.v : 0;   // stopped before lifting: no flick
+    drag = null;
+    B.holding = false;
+    if (wasDrag) {
+      browseTo(C.snapIndex(L.centers, anchorY(), L.ty, v));
+    } else {
+      const t = performance.now();                // double-tap: back to live / song pace
+      if (t - B.lastTap < 350) { backToLive(true); B.lastTap = 0; } else B.lastTap = t;
+      L.focus = -1;
+    }
+  }
+  el.viewport.addEventListener("pointerup", endDrag);
+  el.viewport.addEventListener("pointercancel", endDrag);
+
+  // mouse wheel / trackpad
+  let wheelAcc = 0, wheelT = 0;
+  el.viewport.addEventListener("wheel", (e) => {
+    if (!L.view) return;
+    e.preventDefault();
+    if (e.timeStamp - wheelT > 250) wheelAcc = 0;
+    wheelT = e.timeStamp;
+    const r = C.wheelSteps(wheelAcc, e.deltaY, e.deltaMode, 60);
+    wheelAcc = r.acc;
+    if (r.steps) browseTo((B.active ? B.focus : L.focus) + r.steps);
+    else if (B.active) B.last = performance.now();
+  }, { passive: false });
+
+  // keyboard
+  document.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.altKey || e.ctrlKey || e.metaKey || !L.view || el.viewport.hidden) return;
+    const cur = B.active ? B.focus : L.focus;
+    const step = { ArrowDown: 1, ArrowUp: -1, PageDown: 4, PageUp: -4 }[e.key];
+    if (step) { e.preventDefault(); browseTo(cur + step); }
+    else if (e.key === "Home") { e.preventDefault(); browseTo(0); }
+    else if (e.key === "End") { e.preventDefault(); browseTo(L.view.texts.length - 1); }
+    else if ((e.key === "Escape" || e.key === "Enter") && B.active) { e.preventDefault(); backToLive(false); }
+  });
+
+  el.pill.addEventListener("click", () => backToLive(false));
+
+  // ---- frame ---------------------------------------------------------------
   function render() {
     const st = S.status;
     const trackView = S.track && (st === "playing" || st === "paused" ||
                                   ((st === "error" || st === "rate_limited") || S.netFail > 0));
 
-    // idle dimming
     if (CFG.idleDimMs > 0) {
       const dim = !trackView && st === "idle" && Date.now() - S.lastActive > CFG.idleDimMs;
       body.classList.toggle("dimmed", dim);
     }
 
     if (!trackView) {
+      resetBrowse();
       if (S.netFail > 0 && st !== "starting") return showMessage("Can't reach the Pi", "Retrying…");
       switch (st) {
         case "starting": return showMessage("Starting…", "");
@@ -214,24 +386,21 @@
       }
     }
 
-    // ---- track view ----
+    // ---- header + footer ----
     const t = S.track;
-    if (drawn.mode !== "track" || drawn.key !== t.key) {
+    if (drawn.key !== t.key) {
       setTitle(t.title || "");
       setText(el.artist, (t.artists || []).join(", "));
-      el.lyrics.className = "";
-      drawn.mode = "track"; drawn.key = t.key; drawn.idx = null; drawn.msg = "";
+      drawn.key = t.key;
     }
     el.bar.hidden = false;
-
     const pos = position();
     const dur = t.duration_ms || 0;
     const barW = dur ? Math.round((pos / dur) * 1000) / 10 : 0;
     if (barW !== drawn.bar) { el.fill.style.width = barW + "%"; drawn.bar = barW; }
-    const tm = fmt(pos) + " / " + fmt(dur);
+    const tm = C.fmt(pos) + " / " + C.fmt(dur);
     if (tm !== drawn.time) { setText(el.time, tm); drawn.time = tm; }
 
-    // footer status
     const kind = S.lyricsKey === t.key ? S.lyricsKind : "loading";
     let txt;
     if (S.netFail > 0) txt = "Can't reach the Pi, retrying…";
@@ -244,28 +413,35 @@
     if (full !== drawn.status) { setText(el.status, full); drawn.status = full; }
     el.icon.className = "icon " + (S.playing ? "play" : "pause");
 
-    // lyric window
-    let idx;
-    if (kind === "loading") idx = "loading";
-    else if (kind === "synced") idx = activeIndex(S.times, pos + S.offset);
-    else if (kind === "plain" && dur && S.lines.length) idx = Math.min(S.lines.length - 1, Math.floor(pos * S.lines.length / dur));
-    else idx = "k:" + kind;
-
-    if (idx === drawn.idx && kind === drawn.kind) return;
-    const advanced = typeof idx === "number" && typeof drawn.idx === "number" && idx > drawn.idx;
-    drawn.idx = idx; drawn.kind = kind;
-    el.lyrics.className = kind === "plain" ? "plain" : (typeof idx === "number" ? "" : "message");
-
-    if (idx === "loading") return lines4("", "", "Looking up lyrics…", "");
-    if (typeof idx === "string") {
-      if (kind === "instrumental") return lines4("", "Instrumental", "", "");
-      if (kind === "error") return lines4("", "Couldn't load lyrics", "Check the Pi's internet connection", "");
-      return lines4("", "No lyrics found", "for this track on LRCLIB", "");
+    // ---- lyric area ----
+    if (!((kind === "synced" || kind === "plain") && S.lines.length)) {
+      resetBrowse();
+      if (kind === "loading") return showMessage("", "Looking up lyrics…", true);
+      if (kind === "instrumental") return showMessage("Instrumental", "", true);
+      if (kind === "error") return showMessage("Couldn't load lyrics", "Check the Pi's internet connection", true);
+      return showMessage("No lyrics found", "for this track on LRCLIB", true);
     }
-    const L = S.lines;
-    if (idx < 0) lines4("", BREAK, L[0], L[1]);            // intro, before the first line
-    else lines4(L[idx - 1], L[idx], L[idx + 1], L[idx + 2]);
-    if (advanced && kind === "synced") fadeIn(el.cur);
+    const sig = t.key + "|" + kind + "|" + S.lines.length;
+    if (L.sig !== sig) { buildList(kind); L.sig = sig; drawn.mode = "list"; drawn.msg = ""; }
+
+    const nowLine = naturalLine(pos);
+    if (B.active && !B.holding) {
+      const left = C.resumeLeft(B.last, performance.now(), S.resumeMs, B.holding);
+      if (left <= 0) backToLive(false);
+      else showPill(left);
+    }
+    if (!B.active) el.pill.hidden = true;
+    else if (B.holding) showPill(S.resumeMs);
+    const focus = B.active ? B.focus : nowLine;
+    const advanced = L.focus >= 0 && focus === L.focus + 1;
+    setFocus(focus, nowLine, B.active, advanced);
+  }
+
+  function showPill(leftMs) {
+    el.pill.hidden = false;
+    const label = L.kind === "plain" ? "Continue from here" : "Back to live";
+    setText(el.pillText, label + " · " + Math.ceil(leftMs / 1000) + " s");
+    el.pill.style.setProperty("--p", (1 - leftMs / S.resumeMs).toFixed(3));
   }
 
   // ---- demo controls -------------------------------------------------------
@@ -287,13 +463,17 @@
       else if (k === "n") demo("next");
       else if (k === "p") demo("prev");
       else if (k === "s") demo("stop");
-      else return;
     });
   }
 
-  window.addEventListener("storage", () => { S.offset = offsetMs(); });
+  window.addEventListener("storage", () => {
+    S.offset = offsetMs(); S.resumeMs = resumeMs(); S.paceS = paceS();
+  });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) schedule(0); });
-  window.addEventListener("resize", () => { if (S.track) setTitle(S.track.title || ""); });
+  window.addEventListener("resize", () => {
+    if (S.track) setTitle(S.track.title || "");
+    L.focus = -1;                                  // re-measure and re-centre
+  });
 
   setInterval(render, 100);
   render();

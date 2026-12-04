@@ -8,7 +8,8 @@
 <link rel="icon" href="{{ url_for('static', filename='icon.svg') }}" type="image/svg+xml">
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v={{ version }}">
 </head>
-<body data-base="{{ request.script_root }}" class="setup-page" data-default-offset="{{ default_offset }}" data-mode="{{ mode }}">
+<body data-base="{{ request.script_root }}" class="setup-page" data-default-offset="{{ default_offset }}" data-mode="{{ mode }}"
+      data-default-resume="{{ cfg.browse_resume_s }}" data-default-pace="{{ cfg.plain_pace_s }}">
 <main>
   <div class="top-links">
     <a href="{{ url_for('index') }}">← Lyrics</a>
@@ -100,6 +101,33 @@
       <input id="offset" type="range" min="-2000" max="2000" step="50" aria-label="Lyrics offset">
       <output id="offset-out" for="offset"></output>
       <button class="small secondary" id="offset-reset" type="button">Reset</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Browsing the lyrics</h2>
+    <p class="note">On the lyrics screen, swipe up/down, scroll, or use ↑ ↓ PgUp PgDn to look ahead or back. Double-tap (or Esc) to jump back. Saved in this browser only.</p>
+    <div class="field">
+      <label for="resume">Return to the live line after</label>
+      <div class="slider">
+        <input id="resume" type="range" min="2" max="30" step="1" aria-label="Return to live after (seconds)">
+        <output id="resume-out" for="resume"></output>
+        <button class="small secondary" id="resume-reset" type="button">Reset</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="pace-mode">Unsynced lyrics move forward</label>
+      <div class="row">
+        <select id="pace-mode" aria-label="Unsynced lyrics pace">
+          <option value="fit">spread over the song</option>
+          <option value="fixed">at a fixed pace</option>
+        </select>
+        <div class="slider" id="pace-fixed">
+          <input id="pace" type="range" min="2" max="12" step="0.5" aria-label="Seconds per line">
+          <output id="pace-out" for="pace"></output>
+        </div>
+      </div>
+      <p class="note">After you move unsynced lyrics, they carry on from that line. With “spread over the song” the pace adjusts so the last line lands at the end.</p>
     </div>
   </section>
 

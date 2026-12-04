@@ -272,3 +272,16 @@ def test_demo_mode(tmp_path):
 def test_lyrics_endpoint_unknown_track(tmp_path):
     app, _ = make(tmp_path)
     assert app.test_client().get("/api/lyrics?key=never-seen").status_code == 404
+
+
+def test_browse_settings_reach_the_pages(tmp_path):
+    app, _ = make(tmp_path, browse_resume_s=9, plain_pace_s=4)
+    c = app.test_client()
+    page = c.get("/").data
+    assert b'data-resume="9"' in page and b'data-pace="4"' in page
+    assert page.index(b"lyrics-core.js") < page.index(b"lyrics.js?")       # core loads first
+    assert b'id="live-pill"' in page and b'id="viewport"' in page
+    assert c.get("/static/lyrics-core.js").status_code == 200
+    setup = c.get("/setup").data
+    assert b'data-default-resume="9"' in setup and b'data-default-pace="4"' in setup
+    assert b'id="resume"' in setup and b'id="pace-mode"' in setup

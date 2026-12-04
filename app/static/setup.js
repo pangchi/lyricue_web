@@ -85,6 +85,36 @@
     slider.value = def; paint(def);
   });
 
+  // browsing: return-to-live delay + unsynced pace (not secret: localStorage)
+  function getNum(key, fallback) {
+    try { const v = localStorage.getItem(key); if (v !== null && v !== "" && !isNaN(+v)) return +v; } catch (e) {}
+    return fallback;
+  }
+  function setNum(key, v) { try { localStorage.setItem(key, String(v)); } catch (e) {} }
+  const defResume = +document.body.dataset.defaultResume || 6;
+  const defPace = +document.body.dataset.defaultPace || 0;
+  const resume = $("resume"), resumeOut = $("resume-out");
+  resume.value = getNum("lyricue.resume", defResume);
+  const paintResume = () => (resumeOut.textContent = resume.value + " s");
+  paintResume();
+  resume.addEventListener("input", () => { paintResume(); setNum("lyricue.resume", resume.value); });
+  $("resume-reset").addEventListener("click", () => {
+    try { localStorage.removeItem("lyricue.resume"); } catch (e) {}
+    resume.value = defResume; paintResume();
+  });
+  const paceMode = $("pace-mode"), pace = $("pace"), paceOut = $("pace-out"), paceBox = $("pace-fixed");
+  const curPace = getNum("lyricue.pace", defPace);
+  paceMode.value = curPace > 0 ? "fixed" : "fit";
+  pace.value = curPace > 0 ? curPace : 4;
+  function paintPace() {
+    paceBox.hidden = paceMode.value !== "fixed";
+    paceOut.textContent = pace.value + " s / line";
+  }
+  function savePace() { setNum("lyricue.pace", paceMode.value === "fixed" ? pace.value : 0); paintPace(); }
+  paintPace();
+  paceMode.addEventListener("change", savePace);
+  pace.addEventListener("input", savePace);
+
   // clear credentials
   $("clear-btn").addEventListener("click", async () => {
     if (!confirm("Clear the Spotify client ID and sign-in stored in this browser?")) return;
