@@ -26,7 +26,6 @@ browser ──poll /api/state (3 s playing, 10 s idle)──▶ Flask (gunicorn)
 
   The result is *Synced*, *Plain*, *Instrumental*, *Not found* or *Error*. Lookups run in a background thread, so polls never wait on LRCLIB. Results are cached per track in memory and in a small SQLite file. *Not found* is re-checked after a day, and errors are never cached and are retried after 30 s.
 * **Plain (unsynced) lyrics** scroll roughly in proportion to the track position and are shown in grey.
-* **Repeat calls are combined.** All tabs of one browser share one cookie. For 2 s (`coalesce_ms`) they reuse the last Spotify result, with the position moved on by the elapsed time, so the lyrics stay in sync. Concurrent polls from that browser wait for the call already in flight instead of starting their own. The cache is keyed by a hash of the refresh token, holds only track and position (never tokens), and doesn't keep errors or rate limits. Different browsers still make their own calls, because each has its own Spotify sign-in.
 * **Spotify edge cases:** 204 or a podcast/ad means nothing is playing. A 401 triggers one forced token refresh and a retry. A 429 makes the server back off for `Retry-After` per client ID, while the browser keeps extrapolating. Timeouts show a status message and polling never stops.
 
 ## Credentials: PKCE + encrypted cookies
@@ -61,12 +60,11 @@ sudo ./install.sh --kiosk    # + full-screen Chromium on the Pi's screen
 `install.sh` does the following:
 
 * creates the system user `lyricue`;
-* copies the app to `/opt/lyricue-web/releases/<version>-local-<time>/`, builds its venv there and points `/opt/lyricue-web/current` at it (migrating an older install in place);
+* copies the app to `/opt/lyricue-web` and builds a venv there;
 * writes `/etc/lyricue-web/config.toml` (only on first install);
 * generates the server key;
 * installs and starts `lyricue-web.service` (gunicorn on port 5000, one worker with 8 threads, with systemd hardening);
-* adds the `lyricue-web` command;
-* installs the auto-updater (`lyricue-web-update` + a daily timer, see [Auto-update from GitHub](#auto-update-from-github)).
+* adds the `lyricue-web` command.
 
 With `--kiosk` it also installs `fonts-noto-cjk`, adds the kiosk script to the desktop user's labwc autostart (and to Wayfire's, if that config exists), and turns off screen blanking.
 
@@ -102,22 +100,9 @@ The service runs **gunicorn** (`gunicorn -c gunicorn.conf.py app.wsgi:applicatio
    trust_proxy = true                          # proxy on the same machine sends X-Forwarded-*
    ```
 
-2. Configure your web server; pick one:
-   * **Apache 2.4:**
-     1. Run `sudo a2enmod proxy proxy_http headers setenvif`.
-     2. In the HTTPS `<VirtualHost *:443>` for example.com, add `Include /opt/lyricue-web/deploy/apache-lyricue.conf`.
-     3. Append `env=!lyricue_nolog` to that vhost's `CustomLog` line, so the one-time OAuth code isn't logged.
-
-     `deploy/apache-vhost-example.conf` is a complete vhost (HTTP→HTTPS redirect plus Let's Encrypt paths) if the host serves nothing else.
-   * **nginx:** add the locations from `deploy/nginx-lyricue.conf` to the `server { listen 443 ssl; server_name example.com; }` block, and copy `deploy/lyricue-proxy.conf` to `/etc/nginx/snippets/`.
-   * **Caddy:** see `deploy/Caddyfile`.
+2. **nginx:** add the locations from `deploy/nginx-lyricue.conf` to the `server { listen 443 ssl; server_name example.com; }` block, and copy `deploy/lyricue-proxy.conf` to `/etc/nginx/snippets/`. **Caddy:** see `deploy/Caddyfile`.
 3. In the Spotify dashboard, add the redirect URI **`https://example.com/lyricue/callback`**.
-4. Restart: `sudo systemctl restart lyricue-web`, then reload the web server (`sudo apachectl configtest && sudo systemctl reload apache2`, or `sudo nginx -s reload`).
-
-**Apache notes:**
-* **`X-Forwarded-Proto` has to be set by the config.** Apache's `ProxyPass` adds `X-Forwarded-For`, `-Host` and `-Server` on its own, but not the scheme. `apache-lyricue.conf` sets it with `RequestHeader set X-Forwarded-Proto "https"`, which also overwrites any value a client sends. Without it the app thinks the page is plain HTTP, drops the `Secure` cookie flag and fails the CSRF origin check.
-* **Client-sent forwarding headers are ignored.** Apache appends its own values to any `X-Forwarded-Host`/`-For` the client sent, and the app trusts only the last value, so those can't be spoofed either.
-* **Apache must be on the same machine as gunicorn.** gunicorn trusts forwarding headers only from 127.0.0.1 (`forwarded_allow_ips` in `gunicorn.conf.py`). If Apache runs on another machine, add its IP there and change `ProxyPass` to point at gunicorn's address.
+4. Run `sudo systemctl restart lyricue-web && sudo nginx -s reload`.
 
 Every device that opens `https://example.com/lyricue/` then signs in with a normal automatic redirect, with no copy-paste step.
 
@@ -147,52 +132,6 @@ trust_proxy = true        # proxy is on the same machine
 ```
 
 Register `https://pi.your-tailnet.ts.net/callback` as a second redirect URI and restart the service (`sudo systemctl restart lyricue-web`). Cookies get the `Secure` flag automatically over HTTPS.
-
-## Auto-update from GitHub
-
-On the Pi, a daily systemd timer (`lyricue-web-update.timer`, around 04:00 ± 45 min) keeps the install in step with **<https://github.com/pangchi/lyricue_web>**. `install.sh` sets it up; `sudo ./install.sh --no-auto-update` skips the timer.
-
-**How to publish an update:** bump `VERSION` in `app/config.py` and push or upload to `main`. That's all. The updater only installs when that version is **higher** than the installed one, so a commit that doesn't bump it changes nothing, and it never downgrades. It also waits until the newest commit is at least an hour old (`update_min_age_hours`), so a multi-file upload through the GitHub web page isn't picked up halfway. Once you start tagging releases (`v0.2.7`, …), it switches to the **highest `vX.Y.Z` tag** automatically and ignores untagged commits on `main` (`update_channel = "auto"`). Set `update_channel = "tag"` to require tags from the start.
-
-**What an update does:**
-1. Reads the branch and tags through git's smart-HTTP endpoint (like `git ls-remote`: no API rate limit) and the new `VERSION` from the raw file. Commit dates come from the REST API when it answers; otherwise the hour is counted from when the updater first saw the commit.
-2. Downloads the source tarball at that exact commit and unpacks it safely (no absolute paths, `..`, links pointing outside, or devices) into `/opt/lyricue-web/releases/<version>-<sha7>/`. It checks the required files are there and that `app/config.py` matches the expected version.
-3. Builds that release's own venv and installs `requirements.txt`.
-4. **Smoke test:** starts the new code (offline demo, as the `lyricue` user) on a spare port and waits for `/healthz` to report the new version. If it fails, nothing is switched and the live service isn't touched.
-5. Switches `/opt/lyricue-web/current` to the new release in one step (atomic symlink), refreshes the systemd units and the updater itself if they changed, and restarts `lyricue-web`.
-6. **Health check:** if the service doesn't report the new version within 45 s, or anything fails after the switch, it **rolls back** to the previous release and restarts it.
-7. Keeps the last 3 releases (`update_keep`) for rollback and removes older ones.
-
-Sessions survive updates: the server key (`/var/lib/lyricue-web`) and `/etc/lyricue-web/config.toml` are never touched, so nobody has to sign in again. Expect a restart gap of a couple of seconds; open pages keep counting the position forward and catch up.
-
-A release that fails (rejected by the smoke test, or rolled back) is remembered as **bad** and not retried; the next higher version will be. Network or GitHub errors aren't remembered, so they're simply retried the next night.
-
-```bash
-sudo lyricue-web-update status     # installed release, previous, last result, bad versions
-sudo lyricue-web-update check      # what would happen (exit code 10 = update available)
-sudo lyricue-web-update run        # update now (still respects the 1-hour wait)
-sudo lyricue-web-update run --force    # ignore auto_update = false and the 1-hour wait
-sudo lyricue-web-update rollback   # back to the previous release (and mark this one bad)
-journalctl -u lyricue-web-update   # what the timer did
-systemctl list-timers lyricue-web-update.timer
-```
-
-Settings in `/etc/lyricue-web/config.toml`: `auto_update` (false = check and log only), `update_repo`, `update_channel` (`auto` / `tag` / `branch`), `update_branch`, `update_min_age_hours`, `update_keep`, `update_token_file` (a GitHub token, file mode 0600, only needed for a private repo).
-
-**Layout:**
-
-```
-/opt/lyricue-web/releases/<version>-<sha7>/   code + venv + .release.json (one per version)
-/opt/lyricue-web/current -> releases/…        what the service runs
-/opt/lyricue-web/kiosk, deploy -> current/…   old paths keep working
-/opt/lyricue-web/update-state.json            previous release, bad versions, last result
-```
-
-Installs from before 0.2.6 (code directly in `/opt/lyricue-web`) are migrated by running the new `install.sh` once. The kiosk autostart line and the Apache/nginx `Include /opt/lyricue-web/deploy/…` paths keep working through the compatibility links.
-
-**Security:** whoever can push to `pangchi/lyricue_web` can run code on the Pi. The updater runs as root, and the app as the `lyricue` user. Protect the GitHub account with 2FA (or a passkey). If you want to review every release, set `update_channel = "tag"` and only tag what you've checked, or set `auto_update = false` and run `sudo lyricue-web-update run --force` by hand. Downloads only come from github.com over HTTPS. GitHub source tarballs aren't signed, so the trust anchor is your GitHub account plus HTTPS.
-
-The updater is for the Pi (Linux + systemd). On Windows or with `python app.py`, update by pulling the repo.
 
 ## Pages
 
@@ -233,7 +172,6 @@ Settings come from `/etc/lyricue-web/config.toml` (see `config.example.toml`) an
 |---|---|---|
 | `host` / `port` | `0.0.0.0` / `5000` | gunicorn bind address. If you change the port, change the loopback redirect URI too |
 | `poll_playing_ms` / `poll_idle_ms` | `3000` / `10000` | How often the browser polls |
-| `coalesce_ms` | `2000` | Reuse a browser's Spotify result this long; `0` = off |
 | `offset_ms` | `250` | Default lyric offset (positive shows lines earlier) |
 | `idle_dim_minutes` | `5` | `0` disables dimming |
 | `cache_size` / `cache_db` | `500` / `lyrics-cache.sqlite3` | Set `cache_db = ""` to keep the cache in memory only |
@@ -317,13 +255,12 @@ python -m pytest -q
 | `app.py` | Standalone entry point (`python app.py`) |
 | `app/__init__.py` | Flask routes, prefix middleware |
 | `app/wsgi.py`, `gunicorn.conf.py` | gunicorn entry point + settings (1 worker, gthread, no access log) |
-| `deploy/` | Apache / nginx / Caddy configs for `https://example.com/lyricue` |
+| `deploy/` | nginx / Caddy configs for `https://example.com/lyricue` |
 | `app/templates`, `app/static` | Pages, `lyrics.js`, `setup.js`, `style.css` |
 | `tests/` | pytest: parser, title cleaning, active line, LRCLIB selection (mocked HTTP), cookie encrypt/decrypt + tamper rejection, token refresh, PKCE, routes, prefix/proxy, and a smoke test that starts the real server |
 | `windows/` | `run.ps1`, `run.bat`, `test.bat` |
 | `.github/workflows/tests.yml` | CI on Ubuntu + Windows |
 | `install.sh`, `lyricue-web.service`, `kiosk/` | Pi deployment |
-| `updater/` | `lyricue_update.py` (the `lyricue-web-update` command, standard library only) + its systemd service and timer |
 
 Logs: `journalctl -u lyricue-web -f`. Gunicorn's access log is off and `urllib3` logging is kept at WARNING, so OAuth codes never end up in the journal.
 

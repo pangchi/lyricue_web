@@ -22,8 +22,8 @@ from . import lyrics as lyr
 from . import spotify
 from .crypto import KeyStore
 from .demo import DemoPlayer, demo_fetcher
-from .session import (AUTH_COOKIE, AUTH_MAX_AGE, SESSION_COOKIE, SESSION_MAX_AGE, PlaybackCache,
-                      Session, TokenBroker, load_session, seal_session)
+from .session import (AUTH_COOKIE, AUTH_MAX_AGE, SESSION_COOKIE, SESSION_MAX_AGE, Session,
+                      TokenBroker, load_session, seal_session)
 
 log = logging.getLogger("lyricue")
 CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9]{20,64}$")
@@ -85,7 +85,6 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
     keys = KeyStore(cfg.key_path)
     http = http or requests.Session()
     broker = TokenBroker(http)
-    playback_cache = PlaybackCache(cfg.coalesce_ms / 1000)
     lrclib = lyr.LrclibClient(cfg.lrclib_base, cfg.user_agent, http=lrclib_http)
     fetcher = demo_fetcher(lrclib.fetch, offline) if demo else lrclib.fetch
     cache = lyr.LyricsCache(cfg.cache_size, cfg.cache_db_path)
@@ -94,7 +93,7 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
     backoff: dict = {}                       # client_id -> unix time until which we don't poll
 
     app.extensions["lyricue"] = dict(keys=keys, broker=broker, lyrics=lyrics, cache=cache,
-                                     player=player, backoff=backoff, playback=playback_cache)
+                                     player=player, backoff=backoff)
 
     # ---- helpers -----------------------------------------------------------
     def get_session() -> Session:
@@ -364,7 +363,7 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
             ra = int(until - time.time()) + 1
             return jsonify(status="rate_limited", retry_after=ra,
                            message=f"Spotify rate limit, retrying in {ra} s")
-        def fetch() -> spotify.Playback:
+        try:
             pb = None
             for attempt in (0, 1):
                 token = broker.access_token(s, force=attempt == 1)
@@ -373,11 +372,6 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
                     break
             if pb.kind == "unauthorized":
                 pb = spotify.Playback("error", error="Spotify rejected the access token")
-            return pb
-
-        try:
-            # tabs of the same browser share one Spotify call per coalesce window
-            pb = playback_cache.get(s.refresh_token, fetch)
         except spotify.AuthError as e:
             if e.revoked:
                 log.info("refresh token rejected; signing this browser out")

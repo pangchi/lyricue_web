@@ -2,12 +2,7 @@
 # Install Lyricue Web on Raspberry Pi OS Bookworm.
 #   sudo ./install.sh            # service only
 #   sudo ./install.sh --kiosk    # + Chromium kiosk on the attached screen, CJK fonts, no blanking
-#   sudo ./install.sh --no-auto-update   # don't enable the daily GitHub update timer
 #   sudo ./install.sh --uninstall
-#
-# Layout: /opt/lyricue-web/releases/<version>/ (code + venv), current -> releases/<version>,
-# and compatibility links /opt/lyricue-web/{kiosk,deploy} -> current/... The auto-updater
-# (lyricue-web-update, daily timer) adds new releases from GitHub and switches 'current'.
 set -euo pipefail
 
 APP_DIR=/opt/lyricue-web
@@ -17,13 +12,11 @@ SVC_USER=lyricue
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 KIOSK=0
 UNINSTALL=0
-AUTO_UPDATE=1
 for a in "$@"; do
   case "$a" in
     --kiosk) KIOSK=1 ;;
     --uninstall) UNINSTALL=1 ;;
-    --no-auto-update) AUTO_UPDATE=0 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
     *) echo "unknown option: $a" >&2; exit 1 ;;
   esac
 done
@@ -31,9 +24,8 @@ done
 [ "$(id -u)" -eq 0 ] || { echo "Run with sudo." >&2; exit 1; }
 
 if [ "$UNINSTALL" = 1 ]; then
-  systemctl disable --now lyricue-web-update.timer lyricue-web.service 2>/dev/null || true
-  rm -f /etc/systemd/system/lyricue-web.service /etc/systemd/system/lyricue-web-update.service \
-        /etc/systemd/system/lyricue-web-update.timer /usr/local/bin/lyricue-web /usr/local/sbin/lyricue-web-update
+  systemctl disable --now lyricue-web.service 2>/dev/null || true
+  rm -f /etc/systemd/system/lyricue-web.service /usr/local/bin/lyricue-web
   systemctl daemon-reload
   rm -rf "$APP_DIR"
   echo "Removed the service and $APP_DIR. Kept $CONF_DIR and $DATA_DIR (delete them by hand)."
@@ -49,95 +41,43 @@ echo "==> Service user '$SVC_USER'"
 id "$SVC_USER" >/dev/null 2>&1 || useradd --system --home-dir "$DATA_DIR" --no-create-home \
   --shell /usr/sbin/nologin "$SVC_USER"
 
-VERSION=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$SRC_DIR/app/config.py")
-[ -n "$VERSION" ] || { echo "Can't read VERSION from $SRC_DIR/app/config.py" >&2; exit 1; }
-# Unique name per install: venvs hard-code their own path, so a release folder is
-# built where it will live and never renamed (a reinstall gets a new folder).
-REL_NAME="$VERSION-local-$(date +%Y%m%d%H%M%S)"
-REL="$APP_DIR/releases/$REL_NAME"
-mkdir -p "$APP_DIR/releases"
+echo "==> Copying app to $APP_DIR"
+mkdir -p "$APP_DIR"
+cp -r "$SRC_DIR/app" "$SRC_DIR/kiosk" "$SRC_DIR/deploy" "$SRC_DIR/requirements.txt" "$SRC_DIR/README.md" \
+      "$SRC_DIR/CHANGELOG.md" "$SRC_DIR/config.example.toml" "$SRC_DIR/gunicorn.conf.py" "$APP_DIR/"
+find "$APP_DIR" -name '__pycache__' -prune -exec rm -rf {} +
+chmod 755 "$APP_DIR/kiosk/lyricue-kiosk.sh"
 
-# Old (pre-0.2.6) layout had the code directly in $APP_DIR: clear it out.
-if [ -d "$APP_DIR/app" ] && [ ! -L "$APP_DIR/current" ]; then
-  echo "==> Migrating $APP_DIR to the releases/current layout"
-  systemctl stop lyricue-web.service 2>/dev/null || true
-  rm -rf "$APP_DIR/app" "$APP_DIR/venv" "$APP_DIR/kiosk" "$APP_DIR/deploy" "$APP_DIR/updater" \
-         "$APP_DIR/requirements.txt" "$APP_DIR/README.md" "$APP_DIR/CHANGELOG.md" \
-         "$APP_DIR/config.example.toml" "$APP_DIR/gunicorn.conf.py"
-fi
-
-echo "==> Release $REL_NAME"
-mkdir -p "$REL"
-trap 'rm -rf "$REL"' ERR                      # don't leave a half-built release behind
-tar -C "$SRC_DIR" --exclude=.git --exclude=data --exclude='.venv*' --exclude=__pycache__ \
-    --exclude=.pytest_cache -cf - . | tar -C "$REL" -xf -
-chmod 755 "$REL/kiosk/lyricue-kiosk.sh"
-
-echo "==> Python venv (in the release)"
-python3 -m venv "$REL/venv"
-"$REL/venv/bin/pip" install -q --disable-pip-version-check --upgrade pip
-"$REL/venv/bin/pip" install -q --disable-pip-version-check -r "$REL/requirements.txt"
-printf '{"name": "%s", "version": "%s", "sha": "", "source": "local", "installed_at": "%s"}\n' \
-  "$REL_NAME" "$VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$REL/.release.json"
-chown -R root:root "$REL"; chmod 755 "$REL"
-trap - ERR
-
-PREV=$(readlink "$APP_DIR/current" 2>/dev/null || true)
-ln -sfn "releases/$REL_NAME" "$APP_DIR/.current.tmp" && mv -T "$APP_DIR/.current.tmp" "$APP_DIR/current"
-# keep the release we just replaced (for rollback) and prune older ones, max 3
-if [ -n "$PREV" ]; then   # remember it for 'lyricue-web-update rollback' (merge, keep the rest)
-  python3 - "$APP_DIR/update-state.json" "$(basename "$PREV")" <<'PY'
-import json, sys
-p, prev = sys.argv[1], sys.argv[2]
-try:
-    st = json.load(open(p))
-except (OSError, ValueError):
-    st = {}
-st["previous"] = prev
-json.dump(st, open(p, "w"), indent=2)
-PY
-fi
-ls -1dt "$APP_DIR"/releases/*/ 2>/dev/null | tail -n +4 | while read -r old; do
-  case "$old" in *"/$REL_NAME/"|*"/$(basename "${PREV:-x}")/") ;; *) rm -rf "$old" ;; esac
-done
-# old paths (kiosk autostart, Apache/nginx Include lines) keep working
-for d in kiosk deploy; do ln -sfn "current/$d" "$APP_DIR/$d"; done
+echo "==> Python venv"
+[ -x "$APP_DIR/venv/bin/python" ] || python3 -m venv "$APP_DIR/venv"
+"$APP_DIR/venv/bin/pip" install -q --upgrade pip
+"$APP_DIR/venv/bin/pip" install -q -r "$APP_DIR/requirements.txt"
+chown -R root:root "$APP_DIR"
 
 echo "==> Config $CONF_DIR/config.toml"
 mkdir -p "$CONF_DIR"
-[ -f "$CONF_DIR/config.toml" ] || cp "$APP_DIR/current/config.example.toml" "$CONF_DIR/config.toml"
+[ -f "$CONF_DIR/config.toml" ] || cp "$APP_DIR/config.example.toml" "$CONF_DIR/config.toml"
 chmod 644 "$CONF_DIR/config.toml"
 
 echo "==> Data dir + server key ($DATA_DIR, 0700 / 0600)"
 install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA_DIR"
 sudo -u "$SVC_USER" env LYRICUE_CONFIG="$CONF_DIR/config.toml" LYRICUE_DATA_DIR="$DATA_DIR" \
-  "$APP_DIR/current/venv/bin/python" -I -c "import sys; sys.path.insert(0, '$APP_DIR/current'); from app.__main__ import main; sys.exit(main(['genkey']))"
+  "$APP_DIR/venv/bin/python" -I -c "import sys; sys.path.insert(0, '$APP_DIR'); from app.__main__ import main; sys.exit(main(['genkey']))"
 
 echo "==> CLI wrapper /usr/local/bin/lyricue-web"
 cat > /usr/local/bin/lyricue-web <<EOF
 #!/bin/sh
 # lyricue-web forget-all | genkey | serve --demo ...
-cd $APP_DIR/current && exec sudo -u $SVC_USER env LYRICUE_CONFIG=$CONF_DIR/config.toml LYRICUE_DATA_DIR=$DATA_DIR \\
-  $APP_DIR/current/venv/bin/python -m app "\$@"
+cd $APP_DIR && exec sudo -u $SVC_USER env LYRICUE_CONFIG=$CONF_DIR/config.toml LYRICUE_DATA_DIR=$DATA_DIR \\
+  $APP_DIR/venv/bin/python -m app "\$@"
 EOF
 chmod 755 /usr/local/bin/lyricue-web
 
 echo "==> systemd service"
-install -m 644 "$APP_DIR/current/lyricue-web.service" /etc/systemd/system/lyricue-web.service
-
-echo "==> Auto-updater (lyricue-web-update + daily timer)"
-install -m 755 "$APP_DIR/current/updater/lyricue_update.py" /usr/local/sbin/lyricue-web-update
-install -m 644 "$APP_DIR/current/updater/lyricue-web-update.service" /etc/systemd/system/
-install -m 644 "$APP_DIR/current/updater/lyricue-web-update.timer" /etc/systemd/system/
+install -m 644 "$SRC_DIR/lyricue-web.service" /etc/systemd/system/lyricue-web.service
 systemctl daemon-reload
 systemctl enable --now lyricue-web.service
 systemctl restart lyricue-web.service
-if [ "$AUTO_UPDATE" = 1 ]; then
-  systemctl enable --now lyricue-web-update.timer
-else
-  systemctl disable --now lyricue-web-update.timer 2>/dev/null || true
-  echo "    Auto-update timer disabled (check by hand: sudo lyricue-web-update check)"
-fi
 
 if [ "$KIOSK" = 1 ]; then
   DESK_USER="${SUDO_USER:-}"
@@ -170,5 +110,4 @@ Lyricue Web is running.
   Behind nginx at https://example.com/lyricue: see $APP_DIR/deploy/ and the README
   Logs:    journalctl -u lyricue-web -f
   Sign out every browser:  sudo lyricue-web forget-all
-  Updates: daily from GitHub (sudo lyricue-web-update status | check | run | rollback)
 EOF

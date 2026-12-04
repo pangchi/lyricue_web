@@ -133,25 +133,3 @@ def test_loopback_sign_in_under_prefix_uses_prefixed_callback(tmp_path):
     assert q["redirect_uri"] == ["http://127.0.0.1:5000/lyricue/callback"]
     r = c.get(f"/lyricue/callback?code=x&state={q['state'][0]}", base_url=b)
     assert r.headers["Location"].endswith("/lyricue/setup?ok=1")      # cookie was sent: sign-in done
-
-
-def test_apache_style_forwarded_headers(tmp_path):
-    """Apache appends to client-sent X-Forwarded-* and adds X-Forwarded-Server; the app must
-    trust only the last (Apache's) value. X-Forwarded-Proto is overwritten by RequestHeader set."""
-    app, _ = make(tmp_path)
-    c = app.test_client()
-    apache = {"X-Forwarded-Host": "evil.example, example.com",
-              "X-Forwarded-For": "6.6.6.6, 203.0.113.9",
-              "X-Forwarded-Server": "example.com",
-              "X-Forwarded-Proto": "https"}
-    r = c.post("/lyricue/api/client-id", json={"client_id": CID},
-               headers={**apache, "X-Lyricue": "1", "Origin": PUB})
-    assert r.status_code == 200 and "Secure" in r.headers["Set-Cookie"]
-    loc = c.get("/lyricue/login", headers=apache).headers["Location"]
-    assert parse_qs(urlparse(loc).query)["redirect_uri"] == ["https://example.com/lyricue/callback"]
-    # the spoofed host never becomes the trusted origin
-    bad = c.post("/lyricue/api/client-id", json={"client_id": CID},
-                 headers={**apache, "X-Lyricue": "1", "Origin": "https://evil.example"})
-    assert bad.status_code == 403
-    assert c.post("/lyricue/api/admin/forget-all", headers={**apache, "X-Lyricue": "1",
-                                                            "Origin": PUB}).status_code == 403

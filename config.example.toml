@@ -15,10 +15,6 @@ url_prefix = ""
 poll_playing_ms = 3000
 poll_idle_ms = 10000
 
-# Reuse a browser's Spotify result for this long (ms), so extra tabs of the same
-# browser don't each call Spotify. 0 turns it off.
-coalesce_ms = 2000
-
 # Default lyric offset in ms (positive shows lines earlier). Each browser can
 # override it on the setup page.
 offset_ms = 250
@@ -46,15 +42,3 @@ admin_from_lan = false
 
 # waitress worker threads
 threads = 8
-
-# ---- Auto-update from GitHub (Pi install; used by lyricue-web-update) -------------
-# A daily systemd timer installs a newer version when there is one. It smoke-tests the
-# new release first and rolls back automatically if the service isn't healthy after.
-auto_update = true                  # false: the timer only checks and logs
-update_repo = "pangchi/lyricue_web"
-update_channel = "auto"             # "tag": highest vX.Y.Z tag; "branch": update_branch;
-                                    # "auto": tags if the repo has any, otherwise the branch
-update_branch = "main"
-update_min_age_hours = 1            # branch: skip commits younger than this (unfinished uploads)
-update_keep = 3                     # releases kept in /opt/lyricue-web/releases
-update_token_file = ""              # e.g. /etc/lyricue-web/github-token (0600) for a private repo

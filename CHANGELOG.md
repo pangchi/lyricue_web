@@ -2,67 +2,6 @@
 
 All notable changes to this project are documented here.
 
-## [0.2.6] - 2026-12-04
-
-### Added
-- **Auto-update from GitHub** (`pangchi/lyricue_web`) on the Pi, using `updater/lyricue_update.py` (installed as `lyricue-web-update`; standard library only) and a daily systemd timer (around 04:00 ± 45 min, `Persistent=true`). Commands: `status`, `check`, `run [--force]`, `rollback`.
-  - **Version-gated:** installs only when `VERSION` in `app/config.py` (or the tag) is higher than the installed one, and never downgrades.
-  - **Channels:** `auto` (highest `vX.Y.Z` tag if the repo has any, otherwise `main`), `tag` or `branch`. On `main`, commits younger than `update_min_age_hours` (default 1 h) are skipped so half-finished web uploads aren't picked up. The age comes from the commit date, or from first-seen time when the REST API isn't reachable.
-  - Branches and tags are read through git's smart-HTTP endpoint (no REST API rate limit); the API is only used, best effort, for commit dates.
-  - **Safe install:** HTTPS from github.com only; download size cap; safe tar extraction (rejects absolute paths, `..`, escaping or hard links, devices); required files and version checked; a per-release venv; a smoke test of the new code (offline demo on a spare port, as the `lyricue` user) before anything is switched.
-  - **Atomic switch and automatic rollback:** the `current` symlink is swapped in one step. If the service isn't healthy with the new version within 45 s, or anything fails after the switch (e.g. `systemctl` errors or times out), it goes back to the previous release.
-  - A failed release is remembered as bad and not retried (a newer version is). Network errors are retried. A lock file prevents overlapping runs, and the updater never exits with a traceback.
-  - It refreshes the systemd units and itself from each new release, and keeps `update_keep` (3) releases.
-  - Settings: `auto_update`, `update_repo`, `update_channel`, `update_branch`, `update_min_age_hours`, `update_keep`, `update_token_file`.
-- `install.sh --no-auto-update`.
-- `tests/test_updater.py` (28 tests, 118 total): version logic, tag and branch resolution (including peeled annotated tags and the real ref-advertisement format), the age rule with and without the API, safe extraction, and the full update, smoke-failure, rollback, restart-failure, bad-version, interrupted-release, auto_update-off, cleanup, manual-rollback, lock, unreachable-GitHub and settings paths, against a fake GitHub.
-
-### Changed
-- **New install layout:** `/opt/lyricue-web/releases/<version>-…/` (code + venv) with `current` pointing to the running one. The service runs from `/opt/lyricue-web/current/…`. Compatibility links `/opt/lyricue-web/{kiosk,deploy}` keep existing kiosk autostart and Apache/nginx `Include` paths working. Re-running `install.sh` migrates a pre-0.2.6 install in place.
-- `install.sh` builds each release in its final folder (unique name per install) and remembers the previous release for `lyricue-web-update rollback`.
-- The `config.example.toml` documents the update settings.
-
-### Fixed (found during end-to-end testing)
-- Venvs must be built in their final folder: venv scripts (gunicorn, pip) hard-code the venv's absolute path, so a build-then-rename left a service that couldn't start.
-- A `systemctl` timeout after the switch crashed the updater before its health check. It's now an ordinary error that triggers the rollback.
-
-### Verified
-- End to end on this machine, with a small stand-in for systemd:
-  - v0.2.5 was installed with its own old `install.sh`; the new `install.sh` migrated it in place, keeping the server key and the browser session.
-  - The real updater installed new versions from a fake GitHub in about 9 s each. It rolled back a release that passed the smoke test but crashed under gunicorn, refused a release with a syntax error before switching, skipped both on later runs, pruned old releases, and rolled back by hand.
-- `lyricue-web-update check` against the real `pangchi/lyricue_web` (read-only) read `main@338c8cf` = 0.2.5 through smart-HTTP, refused to downgrade a newer install, waited the hour (first-seen) from an older one, and reported "no tags yet".
-- Not verified here: downloading a tarball from the real codeload.github.com (blocked in this sandbox; it works from a normal network) and real systemd on a Pi.
-
-## [0.2.5] - 2026-12-04
-
-Builds on 0.2.3. (0.2.4, the Unix-socket version, is parked on branch `socket-v0.2.4` and isn't included.)
-
-### Added
-- **Repeat Spotify calls are combined.** All tabs of one browser share one cookie and so one refresh token, and now share one `currently-playing` call per `coalesce_ms` window (default 2000 ms; `0` turns it off).
-  - Cached results are returned with the position moved on by the elapsed time while playing, capped at the track length. Paused positions stay as they are.
-  - Concurrent polls from the same browser wait for the call already in flight (single-flight per key).
-  - The cache is keyed by SHA-256 of the refresh token, holds playback state only (never tokens), and is capped at 64 entries. Errors and rate limits aren't cached. A sign-in error still signs the browser out as before.
-- `coalesce_ms` setting (config.toml / `LYRICUE_COALESCE_MS`).
-- `tests/test_coalesce.py`, 12 tests (90 total): reuse and position, paused, track-end cap, window expiry, separate browsers, errors not cached, off switch, concurrent single-flight, exceptions, no tokens held, and through the app (5 polls → 1 Spotify call).
-
-## [0.2.3] - 2026-12-03
-
-### Added
-- **Apache 2.4 reverse-proxy support** for gunicorn at `https://example.com/lyricue`:
-  - `deploy/apache-lyricue.conf` is an include for an existing HTTPS vhost: `ProxyPass` of the full `/lyricue/` path, `ProxyPreserveHost`, `X-Forwarded-Proto: https` (overwriting any client-sent value), `X-Forwarded-Prefix` stripped, a `/lyricue` → `/lyricue/` redirect, and a `lyricue_nolog` flag that keeps `/lyricue/callback?code=` out of the access log.
-  - `deploy/apache-vhost-example.conf` is a complete standalone vhost (HTTP→HTTPS, Let's Encrypt paths).
-- A test for Apache-style forwarding headers (78 tests total): appended `X-Forwarded-Host`/`-For` and `X-Forwarded-Server`. The spoofed first value is ignored, the Secure cookie and HTTPS redirect URI are kept, and CSRF and admin requests are still refused.
-
-### Verified
-- End to end with Apache 2.4.58 + mod_ssl in front of gunicorn (demo and real mode):
-  - routing, the 301 for `/lyricue`, and 404 outside the prefix;
-  - automatic HTTPS sign-in mode with the redirect URI `https://…/lyricue/callback`;
-  - `Secure; HttpOnly; Path=/lyricue/; SameSite=Lax` cookies;
-  - 403 for a foreign Origin and for the admin action;
-  - spoofed `X-Forwarded-Proto`/`-Host` neutralised;
-  - the OAuth code absent from the Apache access log;
-  - the lyrics and setup pages working in Chromium.
-
 ## [0.2.2] - 2026-12-02
 
 ### Added
