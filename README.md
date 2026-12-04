@@ -26,6 +26,7 @@ browser ──poll /api/state (3 s playing, 10 s idle)──▶ Flask (gunicorn)
 
   The result is *Synced*, *Plain*, *Instrumental*, *Not found* or *Error*. Lookups run in a background thread, so polls never wait on LRCLIB. Results are cached per track in memory and in a small SQLite file. *Not found* is re-checked after a day, and errors are never cached and are retried after 30 s.
 * **Plain (unsynced) lyrics** scroll roughly in proportion to the track position and are shown in grey.
+* **Repeat calls are combined.** All tabs of one browser share one cookie. For 2 s (`coalesce_ms`) they reuse the last Spotify result, with the position moved on by the elapsed time, so the lyrics stay in sync. Concurrent polls from that browser wait for the call already in flight instead of starting their own. The cache is keyed by a hash of the refresh token, holds only track and position (never tokens), and doesn't keep errors or rate limits. Different browsers still make their own calls, because each has its own Spotify sign-in.
 * **Spotify edge cases:** 204 or a podcast/ad means nothing is playing. A 401 triggers one forced token refresh and a retry. A 429 makes the server back off for `Retry-After` per client ID, while the browser keeps extrapolating. Timeouts show a status message and polling never stops.
 
 ## Credentials: PKCE + encrypted cookies
@@ -185,6 +186,7 @@ Settings come from `/etc/lyricue-web/config.toml` (see `config.example.toml`) an
 |---|---|---|
 | `host` / `port` | `0.0.0.0` / `5000` | gunicorn bind address. If you change the port, change the loopback redirect URI too |
 | `poll_playing_ms` / `poll_idle_ms` | `3000` / `10000` | How often the browser polls |
+| `coalesce_ms` | `2000` | Reuse a browser's Spotify result this long; `0` = off |
 | `offset_ms` | `250` | Default lyric offset (positive shows lines earlier) |
 | `idle_dim_minutes` | `5` | `0` disables dimming |
 | `cache_size` / `cache_db` | `500` / `lyrics-cache.sqlite3` | Set `cache_db = ""` to keep the cache in memory only |

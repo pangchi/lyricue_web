@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.5] - 2026-12-04
+
+Builds on 0.2.3. (0.2.4, the Unix-socket version, is parked on branch `socket-v0.2.4` and isn't included.)
+
+### Added
+- **Repeat Spotify calls are combined.** All tabs of one browser share one cookie and so one refresh token, and now share one `currently-playing` call per `coalesce_ms` window (default 2000 ms; `0` turns it off).
+  - Cached results are returned with the position moved on by the elapsed time while playing, capped at the track length. Paused positions stay as they are.
+  - Concurrent polls from the same browser wait for the call already in flight (single-flight per key).
+  - The cache is keyed by SHA-256 of the refresh token, holds playback state only (never tokens), and is capped at 64 entries. Errors and rate limits aren't cached. A sign-in error still signs the browser out as before.
+- `coalesce_ms` setting (config.toml / `LYRICUE_COALESCE_MS`).
+- `tests/test_coalesce.py`, 12 tests (90 total): reuse and position, paused, track-end cap, window expiry, separate browsers, errors not cached, off switch, concurrent single-flight, exceptions, no tokens held, and through the app (5 polls → 1 Spotify call).
+
 ## [0.2.3] - 2026-12-03
 
 ### Added

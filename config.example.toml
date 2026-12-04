@@ -15,6 +15,10 @@ url_prefix = ""
 poll_playing_ms = 3000
 poll_idle_ms = 10000
 
+# Reuse a browser's Spotify result for this long (ms), so extra tabs of the same
+# browser don't each call Spotify. 0 turns it off.
+coalesce_ms = 2000
+
 # Default lyric offset in ms (positive shows lines earlier). Each browser can
 # override it on the setup page.
 offset_ms = 250

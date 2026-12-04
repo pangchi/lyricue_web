@@ -10,7 +10,7 @@ import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-VERSION = "0.2.3"
+VERSION = "0.2.5"
 
 
 @dataclass
@@ -19,6 +19,7 @@ class Config:
     port: int = 5000
     poll_playing_ms: int = 3000        # browser poll interval while playing
     poll_idle_ms: int = 10000          # ...while paused / nothing playing
+    coalesce_ms: int = 2000            # reuse a browser's Spotify result this long (0 = off)
     offset_ms: int = 250               # default lyric offset (+ shows lines earlier)
     idle_dim_minutes: int = 5          # 0 disables idle dimming
     cache_size: int = 500              # lyrics kept in memory (and in SQLite)
