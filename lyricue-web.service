@@ -1,6 +1,6 @@
 [Unit]
 Description=Lyricue Web - synced Spotify lyrics
-Documentation=file:///opt/lyricue-web/README.md
+Documentation=file:///opt/lyricue-web/current/README.md
 Wants=network-online.target
 After=network-online.target
 
@@ -8,11 +8,12 @@ After=network-online.target
 Type=simple
 User=lyricue
 Group=lyricue
-WorkingDirectory=/opt/lyricue-web
+WorkingDirectory=/opt/lyricue-web/current
 Environment=LYRICUE_CONFIG=/etc/lyricue-web/config.toml
 Environment=LYRICUE_DATA_DIR=/var/lib/lyricue-web
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/lyricue-web/venv/bin/gunicorn -c /opt/lyricue-web/gunicorn.conf.py app.wsgi:application
+# 'current' is a symlink to releases/<version>; the auto-updater switches it atomically
+ExecStart=/opt/lyricue-web/current/venv/bin/gunicorn -c /opt/lyricue-web/current/gunicorn.conf.py app.wsgi:application
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3

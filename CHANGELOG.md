@@ -2,6 +2,37 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.6] - 2026-12-04
+
+### Added
+- **Auto-update from GitHub** (`pangchi/lyricue_web`) on the Pi, using `updater/lyricue_update.py` (installed as `lyricue-web-update`; standard library only) and a daily systemd timer (around 04:00 ± 45 min, `Persistent=true`). Commands: `status`, `check`, `run [--force]`, `rollback`.
+  - **Version-gated:** installs only when `VERSION` in `app/config.py` (or the tag) is higher than the installed one, and never downgrades.
+  - **Channels:** `auto` (highest `vX.Y.Z` tag if the repo has any, otherwise `main`), `tag` or `branch`. On `main`, commits younger than `update_min_age_hours` (default 1 h) are skipped so half-finished web uploads aren't picked up. The age comes from the commit date, or from first-seen time when the REST API isn't reachable.
+  - Branches and tags are read through git's smart-HTTP endpoint (no REST API rate limit); the API is only used, best effort, for commit dates.
+  - **Safe install:** HTTPS from github.com only; download size cap; safe tar extraction (rejects absolute paths, `..`, escaping or hard links, devices); required files and version checked; a per-release venv; a smoke test of the new code (offline demo on a spare port, as the `lyricue` user) before anything is switched.
+  - **Atomic switch and automatic rollback:** the `current` symlink is swapped in one step. If the service isn't healthy with the new version within 45 s, or anything fails after the switch (e.g. `systemctl` errors or times out), it goes back to the previous release.
+  - A failed release is remembered as bad and not retried (a newer version is). Network errors are retried. A lock file prevents overlapping runs, and the updater never exits with a traceback.
+  - It refreshes the systemd units and itself from each new release, and keeps `update_keep` (3) releases.
+  - Settings: `auto_update`, `update_repo`, `update_channel`, `update_branch`, `update_min_age_hours`, `update_keep`, `update_token_file`.
+- `install.sh --no-auto-update`.
+- `tests/test_updater.py` (28 tests, 118 total): version logic, tag and branch resolution (including peeled annotated tags and the real ref-advertisement format), the age rule with and without the API, safe extraction, and the full update, smoke-failure, rollback, restart-failure, bad-version, interrupted-release, auto_update-off, cleanup, manual-rollback, lock, unreachable-GitHub and settings paths, against a fake GitHub.
+
+### Changed
+- **New install layout:** `/opt/lyricue-web/releases/<version>-…/` (code + venv) with `current` pointing to the running one. The service runs from `/opt/lyricue-web/current/…`. Compatibility links `/opt/lyricue-web/{kiosk,deploy}` keep existing kiosk autostart and Apache/nginx `Include` paths working. Re-running `install.sh` migrates a pre-0.2.6 install in place.
+- `install.sh` builds each release in its final folder (unique name per install) and remembers the previous release for `lyricue-web-update rollback`.
+- The `config.example.toml` documents the update settings.
+
+### Fixed (found during end-to-end testing)
+- Venvs must be built in their final folder: venv scripts (gunicorn, pip) hard-code the venv's absolute path, so a build-then-rename left a service that couldn't start.
+- A `systemctl` timeout after the switch crashed the updater before its health check. It's now an ordinary error that triggers the rollback.
+
+### Verified
+- End to end on this machine, with a small stand-in for systemd:
+  - v0.2.5 was installed with its own old `install.sh`; the new `install.sh` migrated it in place, keeping the server key and the browser session.
+  - The real updater installed new versions from a fake GitHub in about 9 s each. It rolled back a release that passed the smoke test but crashed under gunicorn, refused a release with a syntax error before switching, skipped both on later runs, pruned old releases, and rolled back by hand.
+- `lyricue-web-update check` against the real `pangchi/lyricue_web` (read-only) read `main@338c8cf` = 0.2.5 through smart-HTTP, refused to downgrade a newer install, waited the hour (first-seen) from an older one, and reported "no tags yet".
+- Not verified here: downloading a tarball from the real codeload.github.com (blocked in this sandbox; it works from a normal network) and real systemd on a Pi.
+
 ## [0.2.5] - 2026-12-04
 
 Builds on 0.2.3. (0.2.4, the Unix-socket version, is parked on branch `socket-v0.2.4` and isn't included.)

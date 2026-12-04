@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Lyricue Web update check
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=45min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
