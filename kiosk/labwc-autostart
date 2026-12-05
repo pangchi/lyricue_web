@@ -1,3 +1,4 @@
 # Append to ~/.config/labwc/autostart of the desktop user (Raspberry Pi OS Bookworm, labwc).
-# install.sh --kiosk does this for you.
-/opt/lyricue-web/kiosk/lyricue-kiosk.sh &
+# install.sh --kiosk does this for you. "sh" keeps it working even if the script lost its
+# executable bit (e.g. files uploaded through the GitHub website).
+sh /opt/lyricue-web/kiosk/lyricue-kiosk.sh &

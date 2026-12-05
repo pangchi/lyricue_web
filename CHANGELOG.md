@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.8] - 2026-12-05
+
+### Fixed
+- **Scripts uploaded through the GitHub website weren't executable** (stored as `100644`), so `./install.sh` failed with "Permission denied". After an auto-update, the kiosk script would also have lost its bit, and the kiosk would silently not start at the next boot.
+  - The updater sets `0755` on every file in a new release that starts with `#!`, right after unpacking.
+  - `install.sh` does the same for the release it builds.
+  - The kiosk autostart now runs `sh /opt/lyricue-web/kiosk/lyricue-kiosk.sh &` (labwc) / `lyricue = sh …` (Wayfire), so it no longer depends on the bit. `install.sh --kiosk` rewrites an existing autostart line to this form and leaves other entries alone.
+- Docs and the installer's help use `sudo bash install.sh`, which works without the executable bit.
+
+### Changed
+- The executable bits are also set in the git index for `install.sh`, `kiosk/lyricue-kiosk.sh`, `updater/lyricue_update.py` and `app.py` (for anyone pushing with git).
+- 1 test (120 total): a release uploaded with every file at `0644` gets `0755` on its shebang scripts only.
+
 ## [0.2.7] - 2026-12-04
 
 ### Added

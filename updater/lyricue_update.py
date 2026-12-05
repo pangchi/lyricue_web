@@ -325,6 +325,24 @@ def safe_extract(tar_path: Path, dest: Path) -> None:
         tf.extractall(dest, members=members, **kw)
 
 
+def make_scripts_executable(root: Path) -> list:
+    """Files uploaded through the GitHub website lose their executable bit (stored as 100644),
+    so set 0755 on every regular file that starts with a shebang (#!)."""
+    fixed = []
+    for p in root.rglob("*"):
+        if p.is_symlink() or not p.is_file() or "venv" in p.relative_to(root).parts[:1]:
+            continue
+        try:
+            with open(p, "rb") as fh:
+                if fh.read(2) != b"#!":
+                    continue
+        except OSError:
+            continue
+        os.chmod(p, 0o755)
+        fixed.append(str(p.relative_to(root)))
+    return sorted(fixed)
+
+
 def free_port() -> int:
     with socket.socket() as so:
         so.bind(("127.0.0.1", 0))
@@ -468,6 +486,7 @@ def prepare_release(s: Settings, gh: GitHub, cand: Candidate, runner: Runner) ->
             log(f"downloading {s.repo}@{cand.sha[:7]}")
             gh.download_tarball(cand.sha, tgz)
             safe_extract(tgz, final)
+        make_scripts_executable(final)
         missing = [f for f in REQUIRED_FILES if not (final / f).is_file()]
         if missing:
             raise ReleaseBroken(f"release is missing {', '.join(missing)}")

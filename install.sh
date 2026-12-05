@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Install Lyricue Web on Raspberry Pi OS Bookworm.
-#   sudo ./install.sh            # service only
-#   sudo ./install.sh --kiosk    # + Chromium kiosk on the attached screen, CJK fonts, no blanking
-#   sudo ./install.sh --no-auto-update   # don't enable the daily GitHub update timer
-#   sudo ./install.sh --uninstall
+#   sudo bash install.sh         # service only (bash: works even without the executable bit)
+#   sudo bash install.sh --kiosk # + Chromium kiosk on the attached screen, CJK fonts, no blanking
+#   sudo bash install.sh --no-auto-update   # don't enable the daily GitHub update timer
+#   sudo bash install.sh --uninstall
 #
 # Layout: /opt/lyricue-web/releases/<version>/ (code + venv), current -> releases/<version>,
 # and compatibility links /opt/lyricue-web/{kiosk,deploy} -> current/... The auto-updater
@@ -71,7 +71,10 @@ mkdir -p "$REL"
 trap 'rm -rf "$REL"' ERR                      # don't leave a half-built release behind
 tar -C "$SRC_DIR" --exclude=.git --exclude=data --exclude='.venv*' --exclude=__pycache__ \
     --exclude=.pytest_cache -cf - . | tar -C "$REL" -xf -
-chmod 755 "$REL/kiosk/lyricue-kiosk.sh"
+# GitHub web uploads drop the executable bit: restore it on every script with a shebang
+grep -rlI --exclude-dir=venv '^#!' "$REL" 2>/dev/null | while read -r f; do
+  head -c2 "$f" | grep -q '#!' && chmod 755 "$f"
+done
 
 echo "==> Python venv (in the release)"
 python3 -m venv "$REL/venv"
@@ -148,9 +151,19 @@ if [ "$KIOSK" = 1 ]; then
   command -v chromium-browser >/dev/null || command -v chromium >/dev/null || apt-get install -y -qq chromium-browser >/dev/null || apt-get install -y -qq chromium >/dev/null
   AUTOSTART="$DESK_HOME/.config/labwc/autostart"
   sudo -u "$DESK_USER" mkdir -p "$(dirname "$AUTOSTART")"
-  grep -qs lyricue-kiosk.sh "$AUTOSTART" || echo "$APP_DIR/kiosk/lyricue-kiosk.sh &" | sudo -u "$DESK_USER" tee -a "$AUTOSTART" >/dev/null
-  if [ -f "$DESK_HOME/.config/wayfire.ini" ] && ! grep -qs lyricue "$DESK_HOME/.config/wayfire.ini"; then
-    printf '\n[autostart]\nlyricue = %s/kiosk/lyricue-kiosk.sh\n' "$APP_DIR" | sudo -u "$DESK_USER" tee -a "$DESK_HOME/.config/wayfire.ini" >/dev/null
+  # run through sh, so the kiosk still starts if an update arrives without the executable bit
+  if grep -qs lyricue-kiosk.sh "$AUTOSTART"; then
+    sudo -u "$DESK_USER" sed -i "s#^[^#]*lyricue-kiosk\.sh.*#sh $APP_DIR/kiosk/lyricue-kiosk.sh \&#" "$AUTOSTART"
+  else
+    echo "sh $APP_DIR/kiosk/lyricue-kiosk.sh &" | sudo -u "$DESK_USER" tee -a "$AUTOSTART" >/dev/null
+  fi
+  WF="$DESK_HOME/.config/wayfire.ini"
+  if [ -f "$WF" ]; then
+    if grep -qs '^lyricue *=' "$WF"; then
+      sudo -u "$DESK_USER" sed -i "s#^lyricue *=.*#lyricue = sh $APP_DIR/kiosk/lyricue-kiosk.sh#" "$WF"
+    else
+      printf '\n[autostart]\nlyricue = sh %s/kiosk/lyricue-kiosk.sh\n' "$APP_DIR" | sudo -u "$DESK_USER" tee -a "$WF" >/dev/null
+    fi
   fi
   if command -v raspi-config >/dev/null; then
     raspi-config nonint do_blanking 1 || true      # 1 = disable screen blanking

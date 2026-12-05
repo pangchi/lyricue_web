@@ -54,8 +54,8 @@ Requires Raspberry Pi OS Bookworm (64-bit), Python 3.11+, and a Pi 3B+, 4 or 5. 
 
 ```bash
 unzip lyricue-web.zip && cd lyricue-web
-sudo ./install.sh            # service only
-sudo ./install.sh --kiosk    # + full-screen Chromium on the Pi's screen
+sudo bash install.sh            # service only
+sudo bash install.sh --kiosk    # + full-screen Chromium on the Pi's screen
 ```
 
 `install.sh` does the following:
@@ -67,6 +67,13 @@ sudo ./install.sh --kiosk    # + full-screen Chromium on the Pi's screen
 * installs and starts `lyricue-web.service` (gunicorn on port 5000, one worker with 8 threads, with systemd hardening);
 * adds the `lyricue-web` command;
 * installs the auto-updater (`lyricue-web-update` + a daily timer, see [Auto-update from GitHub](#auto-update-from-github)).
+
+`sudo bash install.sh` works whether or not the file is executable. Files uploaded through the GitHub website lose their executable bit, which is why `./install.sh` can say "Permission denied". The installer and the auto-updater both restore it on every script that starts with `#!`, and the kiosk autostart runs its script through `sh`, so web uploads are fine. If you push with git instead, you can store the bits in the repo once:
+
+```bash
+git update-index --chmod=+x install.sh kiosk/lyricue-kiosk.sh updater/lyricue_update.py app.py
+git commit -m "Make scripts executable" && git push
+```
 
 With `--kiosk` it also installs `fonts-noto-cjk`, adds the kiosk script to the desktop user's labwc autostart (and to Wayfire's, if that config exists), and turns off screen blanking.
 
@@ -150,7 +157,7 @@ Register `https://pi.your-tailnet.ts.net/callback` as a second redirect URI and 
 
 ## Auto-update from GitHub
 
-On the Pi, a daily systemd timer (`lyricue-web-update.timer`, around 04:00 ± 45 min) keeps the install in step with **<https://github.com/pangchi/lyricue_web>**. `install.sh` sets it up; `sudo ./install.sh --no-auto-update` skips the timer.
+On the Pi, a daily systemd timer (`lyricue-web-update.timer`, around 04:00 ± 45 min) keeps the install in step with **<https://github.com/pangchi/lyricue_web>**. `install.sh` sets it up; `sudo bash install.sh --no-auto-update` skips the timer.
 
 **How to publish an update:** bump `VERSION` in `app/config.py` and push or upload to `main`. That's all. The updater only installs when that version is **higher** than the installed one, so a commit that doesn't bump it changes nothing, and it never downgrades. It also waits until the newest commit is at least an hour old (`update_min_age_hours`), so a multi-file upload through the GitHub web page isn't picked up halfway. Once you start tagging releases (`v0.2.7`, …), it switches to the **highest `vX.Y.Z` tag** automatically and ignores untagged commits on `main` (`update_channel = "auto"`). Set `update_channel = "tag"` to require tags from the start.
 

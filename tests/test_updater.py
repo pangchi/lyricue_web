@@ -482,3 +482,21 @@ def test_unexpected_exception_is_recorded_not_raised(env, monkeypatch):
     monkeypatch.setattr(U, "resolve", lambda *a: (_ for _ in ()).throw(KeyError("sha")))
     assert U.do_update(s, U.GitHub(s), FakeRunner()) == 1
     assert "unexpected error: KeyError" in U.State.load(s.state_path).last_result
+
+
+def test_scripts_made_executable_after_web_upload(env):
+    """GitHub web uploads store everything as 100644: the updater restores 0755 on scripts
+    with a shebang (the kiosk autostart and install.sh need it), and leaves other files alone."""
+    s, gh = env
+    install_local(s, "0.2.5")
+    gh.branch = (SHA1, "0.2.6", OLD)
+    gh.tarballs[SHA1] = make_tarball("0.2.6", SHA1, extra={
+        "install.sh": "#!/usr/bin/env bash\necho hi\n",
+        "kiosk/lyricue-kiosk.sh": "#!/bin/sh\nexit 0\n",
+        "README.md": "# not a script\n",
+    })
+    assert U.do_update(s, U.GitHub(s), FakeRunner()) == 0
+    rel = s.current.resolve()
+    mode = lambda f: (rel / f).stat().st_mode & 0o777
+    assert mode("install.sh") == 0o755 and mode("kiosk/lyricue-kiosk.sh") == 0o755
+    assert mode("README.md") == 0o644 and mode("app/config.py") == 0o644
