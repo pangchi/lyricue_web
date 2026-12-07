@@ -93,6 +93,7 @@
   function apply(j, now, halfRtt) {
     S.status = j.status;
     S.message = j.message || "";
+    S.signinDays = typeof j.signin_days_left === "number" ? j.signin_days_left : null;
     if (j.status === "playing" || j.status === "paused") {
       const changed = !S.track || S.track.key !== j.track.key;
       S.track = j.track;
@@ -409,7 +410,11 @@
       loading: "Looking up lyrics…", synced: "Synced lyrics · LRCLIB", plain: "Lyrics not time-synced",
       instrumental: "Instrumental", not_found: "No lyrics found", error: "Lyrics lookup failed",
     })[kind] || "";
-    const full = (S.playing ? "" : "Paused · ") + txt;
+    let full = (S.playing ? "" : "Paused · ") + txt;
+    if (S.signinDays !== null && S.signinDays <= 7) {
+      full += S.signinDays <= 0 ? " · Spotify sign-in expires today: sign in again in Setup"
+                                : " · Spotify sign-in expires in " + S.signinDays + " day" + (S.signinDays === 1 ? "" : "s");
+    }
     if (full !== drawn.status) { setText(el.status, full); drawn.status = full; }
     el.icon.className = "icon " + (S.playing ? "play" : "pause");
 

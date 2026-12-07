@@ -82,7 +82,10 @@ def _token_request(http, data: dict) -> Tokens:
     if r.status_code != 200:
         err = j.get("error", "") if isinstance(j, dict) else ""
         desc = j.get("error_description", "") if isinstance(j, dict) else ""
-        revoked = r.status_code in (400, 401) and err in ("invalid_grant", "invalid_client", "")
+        # Only an explicit invalid_grant / invalid_client means the sign-in is gone (expired after
+        # 6 months, revoked, or app deleted). Anything else (an empty 400, a 5xx, odd HTML)
+        # is treated as temporary: keep the tokens and try again on the next poll.
+        revoked = r.status_code in (400, 401) and err in ("invalid_grant", "invalid_client")
         raise AuthError(f"token: HTTP {r.status_code} {err} {desc}".strip(), revoked=revoked)
     at = j.get("access_token")
     if not at:

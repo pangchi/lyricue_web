@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.9] - 2026-12-07
+
+### Fixed
+- **Random sign-outs: "Sign in to Spotify" after opening the page.**
+  - **Cause:** Spotify PKCE refresh tokens are single-use. Each refresh retires the old token, and the new one travels back in the cookie. When that response was lost (phone locked mid-request, tab suspended, the server restarting after an update), the browser kept a retired token. The old bridge only lasted 120 s in memory, so the next open failed with `invalid_grant`.
+  - **Fix:** a recovery journal (`token-journal.json` in the data folder, 0600). Each rotation is stored under a hash of the old refresh token, with the new tokens encrypted (AES-256-GCM) under a key derived from that old token. A browser returning with the old token, after any delay or restart, gets the newest tokens; chains of several lost responses are followed. Entries are deleted once the browser shows the new token, and none is kept beyond 190 days. The file is useless without a browser's cookie, server key or not.
+- **Glitches no longer sign you out.** A 400/401 with an empty or unknown error body used to count as "revoked". Now only an explicit `invalid_grant`/`invalid_client` does; anything else keeps the tokens, shows "Can't reach Spotify to renew the sign-in. Retrying…" and retries on the next poll.
+- **Journal wiring bug (found by the new tests):** `TokenBroker(journal or RotationJournal())` swapped an empty on-disk journal for a new in-memory one, because an empty journal is falsy. Recovery would only have worked until the next restart.
+
+### Added
+- **Spotify's 6-month sign-in limit is shown in advance.**
+  - The cookie records when the browser signed in.
+  - The setup page shows "Sign-in valid until …"; the pill turns amber in the last 14 days.
+  - The lyrics footer shows "Spotify sign-in expires in N days" in the last week.
+  - When it does end, the message says "Spotify ends sign-ins after 6 months".
+- Refresh failures and sign-outs are logged with Spotify's status, error code and sign-in age, never tokens: `journalctl -u lyricue-web | grep -E "sign-in ended|token refresh failed"`.
+- `tests/test_journal.py` (10 tests, 130 total), against a fake token endpoint with single-use refresh tokens:
+  - a lost response;
+  - recovery after a restart and 6 hours;
+  - two lost responses in a row;
+  - entry clean-up;
+  - no plaintext or 0600 mode in the file;
+  - TTL;
+  - empty 400 → retry, not a sign-out;
+  - the 6-month countdown and message;
+  - early revocation message;
+  - the wiring regression.
+
 ## [0.2.8] - 2026-12-05
 
 ### Fixed

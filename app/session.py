@@ -10,16 +10,23 @@ Secure when the request came over HTTPS.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
+import os
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Optional
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import spotify
 from .crypto import KeyStore
 
 SESSION_COOKIE = "lyricue_s"
+SIGNIN_LIFETIME_S = 182 * 24 * 3600      # Spotify ends refresh tokens after 6 months
 AUTH_COOKIE = "lyricue_auth"
 SESSION_MAX_AGE = 365 * 24 * 3600
 AUTH_MAX_AGE = 600
@@ -37,8 +44,15 @@ class Session:
         self.access_token: str = data.get("at") or ""
         self.expires_at: int = int(data.get("exp") or 0)
         self.issued_at: Optional[int] = data.get("_iat")
+        self.signed_in_at: int = int(data.get("sa") or 0)     # when this browser last signed in
         self.present = bool(data)
         self.dirty = False
+
+    def signin_days_left(self) -> Optional[int]:
+        """Days until Spotify's 6-month refresh-token limit, if we know when they signed in."""
+        if not (self.signed_in and self.signed_in_at):
+            return None
+        return int((self.signed_in_at + SIGNIN_LIFETIME_S - time.time()) // 86400)
 
     @property
     def signed_in(self) -> bool:
@@ -47,6 +61,7 @@ class Session:
     def clear_tokens(self) -> None:
         self.refresh_token = self.access_token = ""
         self.expires_at = 0
+        self.signed_in_at = 0
         self.dirty = True
 
     def set_tokens(self, t: spotify.Tokens) -> None:
@@ -65,6 +80,8 @@ class Session:
         d = {"v": 1, "cid": self.client_id}
         if self.refresh_token:
             d.update(rt=self.refresh_token, at=self.access_token, exp=self.expires_at)
+            if self.signed_in_at:
+                d["sa"] = self.signed_in_at
         return d
 
 
@@ -84,23 +101,139 @@ def _h(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+class RotationJournal:
+    """Bridges refresh-token rotation when a response never reaches the browser.
+
+    With PKCE, Spotify refresh tokens are single-use: refreshing returns a new one and
+    retires the old one. If the response carrying the new cookie is lost (phone locked
+    mid-request, tab suspended, server restarted), the browser comes back with a token
+    Spotify no longer accepts, and would have to sign in again.
+
+    So each rotation is recorded as an entry keyed by a hash of the OLD refresh token,
+    holding the new tokens encrypted (AES-256-GCM) with a key derived from the OLD
+    refresh token. Only a browser that still has that old token (in its cookie) can
+    unlock the entry; the file alone, even with the server key, reveals nothing usable.
+    An entry is deleted as soon as a request shows the browser has the new token, so
+    normally entries live for one poll; lost ones are kept up to ``ttl_s``.
+    """
+
+    TTL_S = 190 * 24 * 3600            # refresh tokens expire after 6 months anyway
+    MAX_ENTRIES = 500
+    MAX_HOPS = 10
+
+    def __init__(self, path=None, ttl_s: int = TTL_S):
+        self.path = Path(path) if path else None
+        self.ttl_s = ttl_s
+        self._lock = threading.Lock()
+        self._entries: dict = {}       # id(old rt) -> {"n": nonce, "c": ciphertext, "next": id(new rt), "t": time}
+        self._load()
+
+    @staticmethod
+    def _id(rt: str) -> str:
+        return hashlib.sha256(b"lyricue-journal-id\0" + rt.encode()).hexdigest()
+
+    @staticmethod
+    def _key(rt: str) -> bytes:
+        return hashlib.sha256(b"lyricue-journal-key\0" + rt.encode()).digest()
+
+    def _load(self) -> None:
+        if not self.path or not self.path.is_file():
+            return
+        try:
+            data = json.loads(self.path.read_text())
+            self._entries = {k: v for k, v in data.items() if isinstance(v, dict)}
+        except (OSError, ValueError):
+            self._entries = {}
+        self._prune()
+
+    def _save(self) -> None:
+        if not self.path:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                json.dump(self._entries, fh)
+            os.replace(tmp, self.path)
+        except OSError:
+            pass                       # best effort: the in-memory copy still works
+
+    def _prune(self) -> bool:
+        cutoff = time.time() - self.ttl_s
+        old = [k for k, v in self._entries.items() if v.get("t", 0) < cutoff]
+        for k in old:
+            del self._entries[k]
+        if len(self._entries) > self.MAX_ENTRIES:
+            for k in sorted(self._entries, key=lambda k: self._entries[k].get("t", 0))[:len(self._entries) - self.MAX_ENTRIES]:
+                del self._entries[k]
+            return True
+        return bool(old)
+
+    def record(self, old_rt: str, t: spotify.Tokens) -> None:
+        """Remember that ``old_rt`` was exchanged for ``t``."""
+        if not old_rt or not t.refresh_token or t.refresh_token == old_rt:
+            return
+        nonce = os.urandom(12)
+        payload = json.dumps({"rt": t.refresh_token, "at": t.access_token, "exp": t.expires_at}).encode()
+        ct = AESGCM(self._key(old_rt)).encrypt(nonce, payload, b"lyricue-journal")
+        with self._lock:
+            self._entries[self._id(old_rt)] = {"n": base64.b64encode(nonce).decode(),
+                                               "c": base64.b64encode(ct).decode(),
+                                               "next": self._id(t.refresh_token), "t": int(time.time())}
+            self._prune()
+            self._save()
+
+    def confirm(self, rt: str) -> None:
+        """The browser has ``rt`` now: drop the entries that led to it."""
+        if not rt or not self._entries:
+            return
+        rid = self._id(rt)
+        with self._lock:
+            stale = [k for k, v in self._entries.items() if v.get("next") == rid]
+            if stale:
+                for k in stale:
+                    del self._entries[k]
+                self._save()
+
+    def resolve(self, rt: str):
+        """Newest tokens reachable from ``rt`` (following lost rotations), or None."""
+        found = None
+        cur = rt
+        with self._lock:
+            for _ in range(self.MAX_HOPS):
+                e = self._entries.get(self._id(cur))
+                if not e:
+                    break
+                try:
+                    raw = AESGCM(self._key(cur)).decrypt(base64.b64decode(e["n"]), base64.b64decode(e["c"]),
+                                                         b"lyricue-journal")
+                    d = json.loads(raw)
+                except Exception:          # corrupt entry: ignore it
+                    break
+                found = spotify.Tokens(d["at"], int(d["exp"]), d["rt"])
+                cur = d["rt"]
+        return found
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
 class TokenBroker:
     """Refreshes access tokens.
 
-    Two tabs of the same browser can poll at the same moment with the same
-    cookie. If Spotify rotates the refresh token, the second refresh with the
-    old token could fail, so refreshes are serialised per refresh token and the
-    result is kept in memory (only) for a short grace period and handed to
-    concurrent requests carrying the old cookie. Nothing is written to disk.
+    Refreshes are serialised per refresh token (two tabs of one browser can poll at the
+    same moment with the same cookie). Every rotation goes into the RotationJournal, so a
+    browser still holding a rotated-away token, whether 1 second or 3 months later, or
+    after a restart, gets the newest tokens instead of being signed out.
     """
 
-    GRACE_S = 120
-
-    def __init__(self, http):
+    def __init__(self, http, journal: "RotationJournal | None" = None):
         self.http = http
+        # not "journal or …": an empty journal has len() == 0 and would count as false
+        self.journal = journal if journal is not None else RotationJournal()
         self._lock = threading.Lock()
         self._locks: "OrderedDict[str, threading.Lock]" = OrderedDict()
-        self._recent: "OrderedDict[str, tuple]" = OrderedDict()
 
     def _lock_for(self, h: str) -> threading.Lock:
         with self._lock:
@@ -112,31 +245,24 @@ class TokenBroker:
                 self._locks.popitem(last=False)
             return lk
 
-    def _purge(self) -> None:
-        cutoff = time.time() - self.GRACE_S
-        while self._recent:
-            k, (t, at) = next(iter(self._recent.items()))
-            if at >= cutoff:
-                break
-            self._recent.popitem(last=False)
-
     def access_token(self, s: Session, force: bool = False) -> str:
         """Valid access token for ``s``, refreshing if needed. Raises spotify.AuthError."""
         if not s.signed_in:
             raise spotify.AuthError("not signed in", revoked=True)
         if not force and s.access_token and s.expires_at > time.time() + 5:
             return s.access_token
-        h = _h(s.refresh_token)
-        with self._lock_for(h):
-            with self._lock:
-                self._purge()
-                hit = self._recent.get(h)
-            if hit and (not force or hit[0].access_token != s.access_token):
-                s.set_tokens(hit[0])
-                return s.access_token
-            t = spotify.refresh(self.http, s.client_id, s.refresh_token)
-            with self._lock:
-                self._recent[h] = (t, time.time())
+        with self._lock_for(_h(s.refresh_token)):
+            # Did this token already get rotated (by another tab, or in a response the
+            # browser never received)? Then continue from the newest tokens.
+            newer = self.journal.resolve(s.refresh_token)
+            if newer is not None:
+                stale_at = s.access_token
+                s.set_tokens(newer)
+                if newer.expires_at > time.time() + 5 and (not force or newer.access_token != stale_at):
+                    return s.access_token
+            old_rt = s.refresh_token
+            t = spotify.refresh(self.http, s.client_id, old_rt)
+            self.journal.record(old_rt, t)
             s.set_tokens(t)
             return s.access_token
 

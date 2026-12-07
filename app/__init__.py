@@ -22,8 +22,8 @@ from . import lyrics as lyr
 from . import spotify
 from .crypto import KeyStore
 from .demo import DemoPlayer, demo_fetcher
-from .session import (AUTH_COOKIE, AUTH_MAX_AGE, SESSION_COOKIE, SESSION_MAX_AGE, PlaybackCache,
-                      Session, TokenBroker, load_session, seal_session)
+from .session import (AUTH_COOKIE, AUTH_MAX_AGE, SESSION_COOKIE, SESSION_MAX_AGE, SIGNIN_LIFETIME_S,
+                      PlaybackCache, RotationJournal, Session, TokenBroker, load_session, seal_session)
 
 log = logging.getLogger("lyricue")
 CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9]{20,64}$")
@@ -84,7 +84,8 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
 
     keys = KeyStore(cfg.key_path)
     http = http or requests.Session()
-    broker = TokenBroker(http)
+    journal = RotationJournal(cfg.data_path / "token-journal.json")
+    broker = TokenBroker(http, journal)
     playback_cache = PlaybackCache(cfg.coalesce_ms / 1000)
     lrclib = lyr.LrclibClient(cfg.lrclib_base, cfg.user_agent, http=lrclib_http)
     fetcher = demo_fetcher(lrclib.fetch, offline) if demo else lrclib.fetch
@@ -94,7 +95,8 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
     backoff: dict = {}                       # client_id -> unix time until which we don't poll
 
     app.extensions["lyricue"] = dict(keys=keys, broker=broker, lyrics=lyrics, cache=cache,
-                                     player=player, backoff=backoff, playback=playback_cache)
+                                     player=player, backoff=backoff, playback=playback_cache,
+                                     journal=journal)
 
     # ---- helpers -----------------------------------------------------------
     def get_session() -> Session:
@@ -186,6 +188,7 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
         s = get_session()
         s.client_id = pending["cid"]
         s.set_tokens(t)
+        s.signed_in_at = int(time.time())
         return s, ""
 
     @app.after_request
@@ -219,6 +222,9 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
         resp = make_response(render_template(
             "setup.html", **page_ctx(
                 signed_in=s.signed_in, has_client=bool(s.client_id), client_masked=_mask(s.client_id),
+                signin_days_left=s.signin_days_left(),
+                signin_until=(time.strftime("%d %b %Y", time.localtime(s.signed_in_at + SIGNIN_LIFETIME_S))
+                              if s.signed_in and s.signed_in_at else ""),
                 mode=mode, redirect_uri=ru, redirect_uris=uris, admin=admin_allowed(),
                 message=request.args.get("msg", "")[:200], ok=request.args.get("ok") == "1",
                 default_offset=cfg.offset_ms)))
@@ -359,6 +365,7 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
         if not s.signed_in:
             return save_session(jsonify(status="signed_out", demo=False), s)
 
+        journal.confirm(s.refresh_token)
         until = backoff.get(s.client_id, 0)
         if until > time.time():
             ra = int(until - time.time()) + 1
@@ -380,17 +387,27 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
             pb = playback_cache.get(s.refresh_token, fetch)
         except spotify.AuthError as e:
             if e.revoked:
-                log.info("refresh token rejected; signing this browser out")
+                age_d = (time.time() - s.signed_in_at) / 86400 if s.signed_in_at else None
+                log.warning("sign-in ended by Spotify (%s; signed in %s days ago); signing this browser out",
+                            e, f"{age_d:.0f}" if age_d is not None else "?")
+                if age_d is not None and age_d >= SIGNIN_LIFETIME_S / 86400 - 7:
+                    msg = "Spotify ends sign-ins after 6 months. Sign in again in Setup."
+                else:
+                    msg = "Spotify ended this sign-in (revoked, or the app's access changed). Sign in again in Setup."
                 s.clear_tokens()
-                return save_session(jsonify(status="signed_out", demo=False,
-                                            message="Spotify sign-in expired or was revoked."), s)
-            pb = spotify.Playback("error", error="Can't refresh Spotify sign-in")
+                return save_session(jsonify(status="signed_out", demo=False, message=msg), s)
+            log.warning("token refresh failed, will retry: %s", e)
+            pb = spotify.Playback("error", error="Can't reach Spotify to renew the sign-in. Retrying…")
         except Exception:                       # never break the poll loop
             log.exception("state poll failed")
             pb = spotify.Playback("error", error="Server error")
         if pb.kind == "rate_limited":
             backoff[s.client_id] = time.time() + pb.retry_after
-        resp = jsonify(state_json(pb, started))
+        out = state_json(pb, started)
+        days = s.signin_days_left()
+        if days is not None:
+            out["signin_days_left"] = days
+        resp = jsonify(out)
         if s.needs_reissue():
             save_session(resp, s)
         return resp

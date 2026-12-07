@@ -37,7 +37,9 @@
       {% elif has_client %}<span class="pill warn">● Not signed in</span>
       {% else %}<span class="pill warn">● No client ID yet</span>{% endif %}
       {% if has_client %}<span class="pill">Client ID <span class="mono">{{ client_masked }}</span></span>{% endif %}
+      {% if signin_until %}<span class="pill{% if signin_days_left is not none and signin_days_left <= 14 %} warn{% endif %}">Sign-in valid until {{ signin_until }}</span>{% endif %}
     </div>
+    {% if signin_until %}<p class="note">Spotify ends every sign-in after 6 months. Sign in again before then and the date moves on; the lyrics screen reminds you during the last week.</p>{% endif %}
   </section>
 
   {% if not demo %}

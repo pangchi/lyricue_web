@@ -34,7 +34,7 @@ browser ──poll /api/state (3 s playing, 10 s idle)──▶ Flask (gunicorn)
 * **Authorization Code with PKCE**, so there is **no client secret** anywhere. Only the client ID and the refresh token are needed, and both are stored in the browser.
 * The cookie `lyricue_s` holds `{client ID, refresh token, access token, expiry}`. It is encrypted and authenticated with **Fernet** (AES-128-CBC + HMAC-SHA256) using a server key generated on first run (`/var/lib/lyricue-web/server.key`, mode 0600, directory 0700). It is `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` when served over HTTPS, and lasts 1 year, renewed at most once a day while in use. Typical size is about 1 KB, well under the 4 KB limit.
 * During sign-in, a second cookie `lyricue_auth` (10 minutes) holds the `state` and the PKCE verifier, also encrypted.
-* When Spotify rotates the refresh token, the new one is always written back into the cookie. Two tabs refreshing at the same moment share one refresh: the result is kept **in memory** for 2 minutes and never written to disk.
+* **Refresh tokens are single-use (PKCE), so a lost response must not sign you out.** Each refresh returns a new refresh token and retires the old one; the new one goes back in the cookie. If that response never reaches the browser (phone locked mid-request, tab suspended, the Pi restarting after an update), the browser still holds the retired token. So every rotation is also written to a small **recovery journal** (`/var/lib/lyricue-web/token-journal.json`, 0600). Each entry is keyed by a hash of the *old* refresh token and holds the new tokens **encrypted with a key derived from that old token**. A browser that comes back with the old token, even months later or after a restart, unlocks the newer tokens and carries on. Without the browser's cookie the file is useless, server key or not, so the Pi still holds no usable credentials. An entry is deleted as soon as the browser shows it has the new token (usually on the next poll), and none is kept beyond 190 days. Refreshes are also serialised per token, so tabs of one browser never race each other.
 * Tokens are never logged and never appear in URLs, HTML, JS or localStorage. The page's JS can't read the cookie (`HttpOnly`). Pages send a strict CSP (`script-src 'self'`, no inline scripts).
 * State-changing API calls need a custom `X-Lyricue` header plus a matching `Origin`/`Referer`, which blocks CSRF.
 
@@ -80,6 +80,8 @@ With `--kiosk` it also installs `fonts-noto-cjk`, adds the kiosk script to the d
 Open **`http://<hostname>.local:5000/`**. mDNS comes from `avahi-daemon`, which Pi OS has by default.
 
 ### 3. Sign in (on each browser)
+
+> **Spotify ends every sign-in after 6 months** (refresh-token expiry, introduced in 2026). The setup page shows "Sign-in valid until …", and during the last week the lyrics screen's footer shows a reminder. Signing in again resets the date. A sign-out for any other reason says so ("Spotify ended this sign-in…"), and the reason is logged: `journalctl -u lyricue-web | grep -E "sign-in ended|token refresh failed"`.
 
 Open **Setup** (⚙ top right, or `/setup`). Enter the client ID, then **Sign in with Spotify**.
 
@@ -350,6 +352,7 @@ Logs: `journalctl -u lyricue-web -f`. Gunicorn's access log is off and `urllib3`
 ## Security notes
 
 * **Use the HTTPS address** (`https://example.com/lyricue`) where you can. Cookies are encrypted either way, but **direct LAN access on port 5000 is plain HTTP**. Anyone who can sniff your Wi-Fi traffic could capture a cookie and replay it against this Pi, and while they can reach the Pi it would let them read what's playing. The tokens inside are encrypted, so they can't be used against Spotify directly, and the scopes are read-only (`user-read-currently-playing user-read-playback-state`). Use HTTPS (Tailscale/Caddy) if your network isn't trusted.
+* **The recovery journal** holds only entries that need the old refresh token from a browser's cookie to decrypt, so it is useless on its own, even with the server key. Glitches such as an empty 400 or a 5xx from Spotify never sign anyone out: only Spotify's explicit `invalid_grant`/`invalid_client` does.
 * **Anyone with the browser profile has the session.** Use *Clear credentials* on shared computers.
 * **The server key decrypts every cookie.** It lives in `/var/lib/lyricue-web/server.key` (0600, owned by `lyricue`). Whoever has root on the Pi plus a copy of a cookie could read the tokens in it. Rotating the key (*Forget all browsers*) invalidates every cookie. Revoking the app at spotify.com/account/apps invalidates the tokens themselves.
 * While someone is signing in, the one-time authorization code appears in the browser's address bar and history. It expires within minutes and is useless without the PKCE verifier from the encrypted cookie.
