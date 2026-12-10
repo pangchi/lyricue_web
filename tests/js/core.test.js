@@ -95,3 +95,12 @@ test("fmt", () => {
   assert.equal(C.fmt(83500), "1:23");
   assert.equal(C.fmt(-5), "0:00");
 });
+
+test("retryLabel counts down whole seconds, then says it's retrying", () => {
+  assert.equal(C.retryLabel(10000, 0), "retrying in 10 s");
+  assert.equal(C.retryLabel(10000, 1500), "retrying in 9 s");      // 8.5 s left rounds up
+  assert.equal(C.retryLabel(10000, 9001), "retrying in 1 s");
+  assert.equal(C.retryLabel(10000, 10000), "retrying now…");
+  assert.equal(C.retryLabel(10000, 12000), "retrying now…");       // poll in flight
+  assert.equal(C.retryLabel(0, 5), "retrying…");                    // unknown time
+});

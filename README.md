@@ -211,6 +211,8 @@ The updater is for the Pi (Linux + systemd). On Windows or with `python app.py`,
   * a Spotify-green progress bar, the time, and a status footer: *Synced lyrics · LRCLIB*, *Paused · …*, *Lyrics not time-synced*, *Instrumental*, *No lyrics found* or *Looking up lyrics…*;
   * message screens: *Set up Spotify*, *Sign in to Spotify*, *Nothing playing*, *Spotify error*, *Can't reach the Pi*.
 
+  **Errors show when the next retry happens:** "Can't reach the Pi · retrying in 8 s", "Spotify rate limit · retrying in 25 s", "Lyrics lookup failed · retrying in 12 s", as a live countdown in the message or in the footer. Where retrying early makes sense, a **Retry now** button sits next to it: it polls at once, or, for a failed lyrics lookup, asks the server to try LRCLIB again (at most once every 5 s). There's no button during a rate limit, because asking Spotify sooner would only prolong it.
+
   It is responsive from phone portrait up to 800×480 and 1080p. `?kiosk=1` hides the cursor and the controls. After `idle_dim_minutes` (default 5) of nothing playing, the screen dims.
 * **Browsing the lyrics** works on the lyrics page in any browser, including the kiosk's touchscreen:
   * **Look ahead or back** by swiping up/down (touch or mouse drag, with momentum, snapping to lines), scrolling the wheel or trackpad, or pressing ↑ ↓ PgUp PgDn Home End.

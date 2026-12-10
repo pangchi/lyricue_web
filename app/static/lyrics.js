@@ -26,6 +26,7 @@
   const el = {
     title: $("title"), titleT: document.querySelector("#title .t"), artist: $("artist"),
     lyrics: $("lyrics"), msg: $("msg"), msgBig: $("msg-big"), msgSmall: $("msg-small"),
+    msgRetry: $("msg-retry"), footRetry: $("foot-retry"),
     viewport: $("viewport"), lines: $("lines"), pill: $("live-pill"), pillText: $("live-pill-text"),
     srNow: $("sr-now"),
     bar: $("bar"), fill: $("bar-fill"), icon: $("status-icon"), status: $("status-text"), time: $("time"),
@@ -49,7 +50,7 @@
     status: "starting", message: "", track: null,
     progress: 0, playing: false, fetchedAt: 0,
     lyricsKey: "", lyricsKind: "loading", lines: [], times: [],
-    netFail: 0, lastActive: Date.now(), offset: offsetMs(), resumeMs: resumeMs(), paceS: paceS(),
+    netFail: 0, nextPollAt: 0, lyricsRetryAt: 0, lastActive: Date.now(), offset: offsetMs(), resumeMs: resumeMs(), paceS: paceS(),
   };
   // browsing: the user has moved the list away from where it would be
   const B = {
@@ -62,7 +63,9 @@
   // ---- polling -------------------------------------------------------------
   function schedule(ms) {
     clearTimeout(pollTimer);
-    pollTimer = setTimeout(poll, Math.max(250, ms));
+    const delay = Math.max(250, ms);
+    S.nextPollAt = performance.now() + delay;      // for the "retrying in N s" countdown
+    pollTimer = setTimeout(poll, delay);
   }
 
   async function poll() {
@@ -114,6 +117,7 @@
 
   function handleLyrics(info) {
     if (!info) return;
+    S.lyricsRetryAt = info.kind === "error" && info.retry_in ? performance.now() + info.retry_in * 1000 : 0;
     const sameKey = info.key === S.lyricsKey;
     if (sameKey && S.lyricsKind === info.kind) return;
     if (info.kind === "synced" || info.kind === "plain" || info.kind === "loading") {
@@ -173,7 +177,8 @@
     });
   }
 
-  function showMessage(big, small, keepHeader) {
+  function showMessage(big, small, keepHeader, retry) {
+    setRetry(el.msgRetry, retry);
     const sig = big + "|" + small;
     if (drawn.mode !== "msg" || drawn.msg !== sig) {
       if (!keepHeader) { setTitle(""); setText(el.artist, ""); drawn.key = ""; }
@@ -189,6 +194,21 @@
       setText(el.status, "Lyricue Web v" + CFG.version + "  ·  " + location.host + (CFG.demo ? "  ·  demo" : ""));
     }
   }
+
+  // ---- retrying -------------------------------------------------------------
+  function retryPoll() { S.netFail = Math.min(S.netFail, 1); schedule(0); }
+  function retryLyrics() {
+    const key = S.lyricsKey;
+    S.lyricsKind = "loading"; S.lyricsRetryAt = 0; lyricsTries = 0;
+    fetch(BASE + "/api/lyrics?retry=1&key=" + encodeURIComponent(key), { cache: "no-store" })
+      .finally(() => { if (S.track && S.track.key === key) fetchLyrics(key); });
+  }
+  function setRetry(btn, fn) {
+    btn.hidden = !fn;
+    btn.onclick = fn ? (e) => { e.stopPropagation(); fn(); } : null;
+  }
+  const pollLabel = () => C.retryLabel(S.nextPollAt, performance.now());
+  const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 
   // ---- drawing: the lyric list ---------------------------------------------
   const L = { sig: "", view: null, kind: "", focus: -1, now: -1, ty: 0, centers: [], browsing: false };
@@ -375,17 +395,19 @@
 
     if (!trackView) {
       resetBrowse();
-      if (S.netFail > 0 && st !== "starting") return showMessage("Can't reach the Pi", "Retrying…");
+      setRetry(el.footRetry, null);
+      if (S.netFail > 0 && st !== "starting") return showMessage("Can't reach the Pi", cap(pollLabel()), false, retryPoll);
       switch (st) {
         case "starting": return showMessage("Starting…", "");
         case "no_client": return showMessage("Set up Spotify", "Open Setup (⚙) on this device to add your Spotify client ID");
         case "signed_out": return showMessage("Sign in to Spotify", (S.message ? S.message + "\n" : "") + "Open Setup (⚙) on this device to sign in");
         case "idle": return showMessage("Nothing playing", "Start Spotify on any device");
-        case "rate_limited": return showMessage("Spotify is busy", S.message);
-        case "error": return showMessage("Spotify error", S.message || "Retrying…");
+        case "rate_limited": return showMessage("Spotify is busy", (S.message || "Spotify rate limit") + " · " + pollLabel());
+        case "error": return showMessage("Spotify error", (S.message ? S.message + " · " : "") + pollLabel(), false, retryPoll);
         default: return showMessage("Nothing playing", "");
       }
     }
+    setRetry(el.msgRetry, null);
 
     // ---- header + footer ----
     const t = S.track;
@@ -404,8 +426,11 @@
 
     const kind = S.lyricsKey === t.key ? S.lyricsKind : "loading";
     let txt;
-    if (S.netFail > 0) txt = "Can't reach the Pi, retrying…";
-    else if (st === "error" || st === "rate_limited") txt = S.message || "Spotify error";
+    let footRetry = null;
+    if (S.netFail > 0) { txt = "Can't reach the Pi · " + pollLabel(); footRetry = retryPoll; }
+    else if (st === "error") { txt = (S.message || "Spotify error") + " · " + pollLabel(); footRetry = retryPoll; }
+    else if (st === "rate_limited") txt = (S.message || "Spotify rate limit") + " · " + pollLabel();
+    else if (kind === "error") { txt = "Lyrics lookup failed · " + C.retryLabel(S.lyricsRetryAt, performance.now()); footRetry = retryLyrics; }
     else txt = ({
       loading: "Looking up lyrics…", synced: "Synced lyrics · LRCLIB", plain: "Lyrics not time-synced",
       instrumental: "Instrumental", not_found: "No lyrics found", error: "Lyrics lookup failed",
@@ -416,6 +441,7 @@
                                 : " · Spotify sign-in expires in " + S.signinDays + " day" + (S.signinDays === 1 ? "" : "s");
     }
     if (full !== drawn.status) { setText(el.status, full); drawn.status = full; }
+    setRetry(el.footRetry, footRetry);
     el.icon.className = "icon " + (S.playing ? "play" : "pause");
 
     // ---- lyric area ----
@@ -423,7 +449,8 @@
       resetBrowse();
       if (kind === "loading") return showMessage("", "Looking up lyrics…", true);
       if (kind === "instrumental") return showMessage("Instrumental", "", true);
-      if (kind === "error") return showMessage("Couldn't load lyrics", "Check the Pi's internet connection", true);
+      if (kind === "error") return showMessage("Couldn't load lyrics",
+        "LRCLIB didn't answer · " + C.retryLabel(S.lyricsRetryAt, performance.now()), true, retryLyrics);
       return showMessage("No lyrics found", "for this track on LRCLIB", true);
     }
     const sig = t.key + "|" + kind + "|" + S.lines.length;

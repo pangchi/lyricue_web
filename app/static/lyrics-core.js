@@ -92,13 +92,20 @@
     return { steps, acc: total };
   }
 
+  /** Countdown text for an automatic retry at time ``at`` (same clock as ``now``, in ms). */
+  function retryLabel(at, now) {
+    if (!at) return "retrying…";
+    const left = Math.ceil((at - now) / 1000);
+    return left >= 1 ? "retrying in " + left + " s" : "retrying now…";
+  }
+
   function fmt(ms) {
     const s = Math.floor(Math.max(0, ms) / 1000);
     return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
   }
 
   const Core = { BREAK, activeIndex, displayLines, syncedIndex, plainIndex, snapIndex,
-                 rubberBand, resumeLeft, wheelSteps, fmt };
+                 rubberBand, resumeLeft, wheelSteps, retryLabel, fmt };
   if (typeof module !== "undefined" && module.exports) module.exports = Core;
   else root.LyricueCore = Core;
 })(typeof window !== "undefined" ? window : globalThis);

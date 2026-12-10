@@ -96,6 +96,14 @@ body { -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; }
                    background: conic-gradient(var(--accent) calc(var(--p, 0) * 360deg), #3a3a3a 0); }
 .kiosk .live-pill { cursor: none; }
 
+/* "Retry now" next to an error countdown */
+.retry-btn { flex: none; appearance: none; border: 1px solid #3a3a3a; border-radius: 99px; background: #1c1c1c;
+             color: #ddd; font: 600 .85em/1 var(--font); padding: .35em .8em; cursor: pointer; }
+.retry-btn:hover { background: #2a2a2a; color: #fff; }
+.retry-btn[hidden] { display: none; }
+.retry-btn.big { font-size: var(--f-small); padding: .55em 1.2em; margin-top: .4em; }
+.kiosk .retry-btn { cursor: none; }
+
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
@@ -110,7 +118,8 @@ body { -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; }
 .foot-row { display: flex; align-items: center; gap: 1em; font-size: var(--f-small); color: var(--muted); }
 .status { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
           display: flex; align-items: center; gap: .55em; }
-.status #status-text { overflow: hidden; text-overflow: ellipsis; }
+.status #status-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* the button sits at the end of the status line, so a ticking countdown doesn't move it */
 .time { flex: none; font-variant-numeric: tabular-nums; }
 .icon { flex: none; display: none; width: .8em; height: .8em; }
 .icon.play { display: inline-block; width: 0; height: 0; border-style: solid;

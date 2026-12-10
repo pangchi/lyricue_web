@@ -2,6 +2,35 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.10] - 2026-12-10
+
+### Added
+- **A countdown on every error that retries,** replacing the static "Retrying…":
+  - **Pi unreachable:** "Can't reach the Pi · retrying in N s", following the browser's backoff (2 s, 4 s, … up to 30 s).
+  - **Spotify error:** "… · retrying in N s" until the next poll.
+  - **Rate limit:** "Spotify rate limit · retrying in N s", counting down Spotify's `Retry-After`.
+  - **Failed lyrics lookup:** "Lyrics lookup failed · retrying in N s". The server now reports `retry_in` for an error result in `/api/state` and `/api/lyrics`.
+  - The countdown appears in the message screen, or in the footer when a track stays on screen.
+- **"Retry now" button** next to the countdown (message screen and footer):
+  - polls immediately;
+  - for a failed lyrics lookup, calls `/api/lyrics?retry=1`, which clears the error and starts a new LRCLIB lookup. Only for tracks a signed-in poll has reported, and at most once every 5 s per track.
+  - Not shown during a rate limit, where retrying early would only extend it.
+- `retryLabel()` in `lyrics-core.js` (1 Node test) and `tests/test_retry.py` (5 tests): 135 pytest + 11 Node tests in total.
+
+### Changed
+- The server's messages no longer carry their own retry text ("Spotify rate limit", "Can't reach Spotify to renew the sign-in"); the browser adds the live countdown.
+
+### Fixed (found while testing)
+- A long footer status could push the new "Retry now" button out of view. The status text now shrinks with an ellipsis and the button stays pinned at the end of the line, so a ticking countdown doesn't move it.
+
+### Verified
+- In Chromium against the offline demo, with failures injected (12 checks, no page errors):
+  - the countdown ticks (2 s → 1 s);
+  - "Retry now" polls at once, and the page recovers once the Pi answers;
+  - a Spotify error shows in the footer with a track and on the full screen without one;
+  - the rate limit counts down from 20 s with no button;
+  - a failed lyrics lookup shows its countdown in both places, and "Retry now" sends `retry=1`.
+
 ## [0.2.9] - 2026-12-07
 
 ### Fixed

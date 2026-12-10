@@ -343,13 +343,15 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
             q = lyr.TrackQuery(t.key, t.title, t.primary_artist, t.album, t.duration_ms)
             lyrics.remember(q)
             r = lyrics.status(t.key)
+            info = {"key": t.key, "kind": r.kind if r else lyr.LOADING}
+            if lyrics.retry_in(r) is not None:
+                info["retry_in"] = lyrics.retry_in(r)          # browser shows a countdown
             out.update(status="playing" if pb.is_playing else "paused", track=t.to_json(),
                        progress_ms=pb.progress_ms, is_playing=pb.is_playing,
-                       age_ms=int((time.monotonic() - started) * 1000),
-                       lyrics={"key": t.key, "kind": r.kind if r else lyr.LOADING})
+                       age_ms=int((time.monotonic() - started) * 1000), lyrics=info)
         elif pb.kind == "rate_limited":
-            out.update(status="rate_limited", retry_after=pb.retry_after,
-                       message=f"Spotify rate limit, retrying in {pb.retry_after} s")
+            # the browser counts down retry_after itself; the message stays static
+            out.update(status="rate_limited", retry_after=pb.retry_after, message="Spotify rate limit")
         elif pb.kind == "error":
             out.update(status="error", message=pb.error)
         return out
@@ -369,8 +371,7 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
         until = backoff.get(s.client_id, 0)
         if until > time.time():
             ra = int(until - time.time()) + 1
-            return jsonify(status="rate_limited", retry_after=ra,
-                           message=f"Spotify rate limit, retrying in {ra} s")
+            return jsonify(status="rate_limited", retry_after=ra, message="Spotify rate limit")
         def fetch() -> spotify.Playback:
             pb = None
             for attempt in (0, 1):
@@ -397,7 +398,7 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
                 s.clear_tokens()
                 return save_session(jsonify(status="signed_out", demo=False, message=msg), s)
             log.warning("token refresh failed, will retry: %s", e)
-            pb = spotify.Playback("error", error="Can't reach Spotify to renew the sign-in. Retrying…")
+            pb = spotify.Playback("error", error="Can't reach Spotify to renew the sign-in")
         except Exception:                       # never break the poll loop
             log.exception("state poll failed")
             pb = spotify.Playback("error", error="Server error")
@@ -415,9 +416,14 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
     @app.get("/api/lyrics")
     def api_lyrics():
         key = request.args.get("key", "")
+        if key and request.args.get("retry") == "1":
+            lyrics.retry_now(key)                 # "Retry now" after a failed lookup
         r = lyrics.status(key) if key else None
         if r is None:
             return jsonify(key=key, kind="unknown", lines=[]), 404
-        return jsonify(key=key, **r.to_json())
+        out = dict(key=key, **r.to_json())
+        if lyrics.retry_in(r) is not None:
+            out["retry_in"] = lyrics.retry_in(r)
+        return jsonify(out)
 
     return app

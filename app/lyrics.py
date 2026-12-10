@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import threading
 import time
@@ -32,6 +33,7 @@ DURATION_TOLERANCE_S = 5.0
 TIMEOUT = (5, 10)
 NOT_FOUND_TTL = 24 * 3600      # re-check "not found" once a day
 ERROR_RETRY_S = 30             # transient errors are retried after this
+MANUAL_RETRY_MIN_S = 5         # "Retry now" in the browser: at most one forced lookup per 5 s
 
 
 @dataclass
@@ -255,6 +257,24 @@ class LyricsService:
     def known(self, key: str) -> Optional[TrackQuery]:
         with self._lock:
             return self._queries.get(key)
+
+    def retry_in(self, r: Optional[Result]) -> Optional[int]:
+        """Seconds until a failed lookup is tried again (for the browser's countdown)."""
+        if r is None or r.kind != ERROR:
+            return None
+        return max(1, math.ceil(ERROR_RETRY_S - (time.time() - r.fetched_at)))
+
+    def retry_now(self, key: str) -> bool:
+        """Forget a recent error so the next status() starts a new lookup. Ignored for unknown
+        tracks and for errors younger than MANUAL_RETRY_MIN_S, so LRCLIB isn't hammered."""
+        with self._lock:
+            err = self._errors.get(key)
+            if err is None or key not in self._queries:
+                return False
+            if time.time() - err.fetched_at < MANUAL_RETRY_MIN_S:
+                return False
+            del self._errors[key]
+            return True
 
     def status(self, key: str) -> Optional[Result]:
         """Cached result, a recent error, LOADING (lookup started), or None (unknown track)."""

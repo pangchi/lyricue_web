@@ -170,7 +170,7 @@ def test_empty_400_is_temporary_not_a_sign_out(tmp_path):
     fake.token = lambda m, u, kw: FakeResponse(400, None) if kw["data"]["grant_type"] == "refresh_token" else real(m, u, kw)
     app.extensions["lyricue"]["broker"].http.routes["api/token"] = fake.token
     j = c.get("/api/state").json
-    assert j["status"] == "error" and "Retrying" in j["message"]
+    assert j["status"] == "error" and "renew the sign-in" in j["message"]
     assert rt_in(app, c) == "rt-1"                   # tokens kept
     app.extensions["lyricue"]["broker"].http.routes["api/token"] = real
     assert c.get("/api/state").json["status"] == "playing"
