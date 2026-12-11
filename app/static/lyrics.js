@@ -27,6 +27,8 @@
     title: $("title"), titleT: document.querySelector("#title .t"), artist: $("artist"),
     lyrics: $("lyrics"), msg: $("msg"), msgBig: $("msg-big"), msgSmall: $("msg-small"),
     msgRetry: $("msg-retry"), footRetry: $("foot-retry"),
+    verBtn: $("ver-btn"), verSheet: $("ver-sheet"), verList: $("ver-list"), verNote: $("ver-note"),
+    verClose: $("ver-close"),
     viewport: $("viewport"), lines: $("lines"), pill: $("live-pill"), pillText: $("live-pill-text"),
     srNow: $("sr-now"),
     bar: $("bar"), fill: $("bar-fill"), icon: $("status-icon"), status: $("status-text"), time: $("time"),
@@ -49,7 +51,8 @@
   const S = {
     status: "starting", message: "", track: null,
     progress: 0, playing: false, fetchedAt: 0,
-    lyricsKey: "", lyricsKind: "loading", lines: [], times: [],
+    lyricsKey: "", lyricsKind: "loading", lyricsVid: null, lines: [], times: [],
+    ver: { count: 0, selected: null, index: 0, hasAuto: true },     // LRCLIB versions of this track
     netFail: 0, nextPollAt: 0, lyricsRetryAt: 0, lastActive: Date.now(), offset: offsetMs(), resumeMs: resumeMs(), paceS: paceS(),
   };
   // browsing: the user has moved the list away from where it would be
@@ -118,15 +121,20 @@
   function handleLyrics(info) {
     if (!info) return;
     S.lyricsRetryAt = info.kind === "error" && info.retry_in ? performance.now() + info.retry_in * 1000 : 0;
+    const vid = info.versions ? (info.vid ?? null) : null;
+    const selected = info.selected ?? null;
+    S.ver = { count: info.versions || 0, selected, index: info.vindex || 0,
+              hasAuto: !(selected === null && vid === null) };
     const sameKey = info.key === S.lyricsKey;
-    if (sameKey && S.lyricsKind === info.kind) return;
+    const sameVid = vid === S.lyricsVid;          // another screen may have picked a version
+    if (sameKey && S.lyricsKind === info.kind && sameVid) return;
     if (info.kind === "synced" || info.kind === "plain" || info.kind === "loading") {
-      if (!sameKey || S.lyricsKind === "loading" || S.lyricsKind === "error") {
+      if (!sameKey || !sameVid || S.lyricsKind === "loading" || S.lyricsKind === "error") {
         S.lyricsKey = info.key; S.lyricsKind = "loading"; lyricsTries = 0;
         fetchLyrics(info.key);
       }
     } else {
-      S.lyricsKey = info.key; S.lyricsKind = info.kind; S.lines = []; S.times = [];
+      S.lyricsKey = info.key; S.lyricsKind = info.kind; S.lines = []; S.times = []; S.lyricsVid = vid;
     }
   }
 
@@ -142,6 +150,7 @@
       }
       S.lyricsKey = key;
       S.lyricsKind = j.kind;
+      S.lyricsVid = j.versions && j.versions.length ? (j.vid ?? null) : null;
       S.lines = (j.lines || []).map((l) => l[1]);
       S.times = (j.lines || []).map((l) => l[0]);
       resetBrowse();
@@ -371,7 +380,7 @@
 
   // keyboard
   document.addEventListener("keydown", (e) => {
-    if (e.target.tagName === "INPUT" || e.altKey || e.ctrlKey || e.metaKey || !L.view || el.viewport.hidden) return;
+    if (V.open || e.target.tagName === "INPUT" || e.altKey || e.ctrlKey || e.metaKey || !L.view || el.viewport.hidden) return;
     const cur = B.active ? B.focus : L.focus;
     const step = { ArrowDown: 1, ArrowUp: -1, PageDown: 4, PageUp: -4 }[e.key];
     if (step) { e.preventDefault(); browseTo(cur + step); }
@@ -381,6 +390,132 @@
   });
 
   el.pill.addEventListener("click", () => backToLive(false));
+
+
+  // ---- lyric versions --------------------------------------------------------
+  // LRCLIB can hold several entries for one song. The list comes from the Pi (metadata only);
+  // a pick is stored on the Pi for that track and every screen follows it.
+  const V = { open: false, key: "", busy: false };
+
+  function versionsSwitchable() {
+    const v = S.ver;
+    return v.count >= 2 || (v.count >= 1 && !v.hasAuto) || v.selected !== null;
+  }
+
+  function updateVersionsButton(t) {
+    const show = S.lyricsKey === t.key && versionsSwitchable();
+    el.verBtn.hidden = !show;
+    if (show) {
+      const label = C.versionsButton(S.ver.count, S.ver.selected, S.ver.index, S.ver.hasAuto);
+      setText(el.verBtn, label);
+      el.verBtn.classList.toggle("picked", S.ver.selected !== null);
+      el.verBtn.setAttribute("aria-label", "Lyrics versions: " + label);
+    }
+    if (V.open && V.key !== t.key) closeVersions(false);
+  }
+
+  function verRow(main, sub, current, onPick) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "ver-row" + (current ? " current" : "");
+    if (current) b.setAttribute("aria-current", "true");
+    const m = document.createElement("span"); m.className = "ver-main"; m.textContent = main;
+    const d = document.createElement("span"); d.className = "ver-sub"; d.textContent = sub;
+    const k = document.createElement("span"); k.className = "ver-check"; k.setAttribute("aria-hidden", "true");
+    k.textContent = current ? "✓" : "";
+    b.append(k, m, d);
+    b.addEventListener("click", onPick);
+    return b;
+  }
+
+  function renderVersions(j) {
+    const list = el.verList;
+    list.textContent = "";
+    const vs = j.versions || [];
+    const title = S.track ? S.track.title : "";
+    const autoV = vs.find((v) => v.id === j.auto_id);
+    const autoSub = autoV ? "Uses " + (vs.indexOf(autoV) + 1) + ": closest length, synced first"
+                          : "No entry matched the track\u2019s length (\u00b1 5 s)";
+    list.append(verRow("Automatic (best match)", autoSub, j.selected === null, () => chooseVersion(null)));
+    vs.forEach((v, i) => {
+      const detail = C.versionDetail(v, title);
+      const main = (i + 1) + ". " + C.versionLine(v);
+      list.append(verRow(main, detail, j.selected !== null && v.id === j.selected, () => chooseVersion(v.id)));
+    });
+    setText(el.verNote, vs.length ? "From LRCLIB. Your pick is saved on the Pi for this track and used on every screen."
+                                   : "LRCLIB has no other entries for this track.");
+    const cur = list.querySelector(".current") || list.firstChild;
+    if (cur) cur.focus({ preventScroll: true });
+    if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: "nearest" });
+  }
+
+  async function openVersions() {
+    if (!S.track || V.open) return;
+    const key = S.track.key;
+    V.open = true; V.key = key;
+    el.verList.textContent = "";
+    setText(el.verNote, "Loading versions…");
+    el.verSheet.hidden = false;
+    el.verBtn.setAttribute("aria-expanded", "true");
+    el.verClose.focus({ preventScroll: true });
+    try {
+      const r = await fetch(BASE + "/api/lyrics?key=" + encodeURIComponent(key), { cache: "no-store" });
+      const j = await r.json();
+      if (V.open && V.key === key) renderVersions(j);
+    } catch (e) {
+      if (V.open && V.key === key) setText(el.verNote, "Can't reach the Pi. Close and try again.");
+    }
+  }
+
+  function closeVersions(refocus) {
+    V.open = false;
+    el.verSheet.hidden = true;
+    el.verBtn.setAttribute("aria-expanded", "false");
+    if (refocus !== false && !el.verBtn.hidden) el.verBtn.focus({ preventScroll: true });
+  }
+
+  async function chooseVersion(id) {
+    if (V.busy || !S.track) return;
+    const key = S.track.key;
+    V.busy = true;
+    setText(el.verNote, "Switching…");
+    try {
+      const r = await fetch(BASE + "/api/lyrics/choose", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Lyricue": "1" },
+        body: JSON.stringify({ key, id }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) { setText(el.verNote, j.error || "Couldn't switch (HTTP " + r.status + ")"); return; }
+      if (S.track && S.track.key === key) {
+        S.lyricsKind = "loading"; S.lyricsVid = undefined; lyricsTries = 0;
+        S.ver = Object.assign({}, S.ver, { selected: j.selected ?? null });
+        resetBrowse();
+        fetchLyrics(key);
+      }
+      closeVersions();
+      schedule(300);                 // footer label (version i of n) from the next poll
+    } catch (e) {
+      setText(el.verNote, "Can't reach the Pi. Try again.");
+    } finally {
+      V.busy = false;
+    }
+  }
+
+  el.verBtn.addEventListener("click", (e) => { e.stopPropagation(); V.open ? closeVersions() : openVersions(); });
+  el.verClose.addEventListener("click", () => closeVersions());
+  el.verSheet.addEventListener("click", (e) => { if (e.target === el.verSheet) closeVersions(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (V.open && e.key === "Escape") { e.preventDefault(); closeVersions(); }
+    else if (V.open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const rows = [...el.verList.querySelectorAll(".ver-row")];
+      const i = rows.indexOf(document.activeElement);
+      const n = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+      if (n) n.focus();
+    }
+    else if (e.key.toLowerCase() === "v" && !el.verBtn.hidden) { e.preventDefault(); V.open ? closeVersions() : openVersions(); }
+  });
 
   // ---- frame ---------------------------------------------------------------
   function render() {
@@ -396,6 +531,8 @@
     if (!trackView) {
       resetBrowse();
       setRetry(el.footRetry, null);
+      el.verBtn.hidden = true;
+      if (V.open) closeVersions(false);
       if (S.netFail > 0 && st !== "starting") return showMessage("Can't reach the Pi", cap(pollLabel()), false, retryPoll);
       switch (st) {
         case "starting": return showMessage("Starting…", "");
@@ -442,6 +579,7 @@
     }
     if (full !== drawn.status) { setText(el.status, full); drawn.status = full; }
     setRetry(el.footRetry, footRetry);
+    updateVersionsButton(t);
     el.icon.className = "icon " + (S.playing ? "play" : "pause");
 
     // ---- lyric area ----
@@ -453,7 +591,7 @@
         "LRCLIB didn't answer · " + C.retryLabel(S.lyricsRetryAt, performance.now()), true, retryLyrics);
       return showMessage("No lyrics found", "for this track on LRCLIB", true);
     }
-    const sig = t.key + "|" + kind + "|" + S.lines.length;
+    const sig = t.key + "|" + kind + "|" + S.lines.length + "|" + S.lyricsVid;
     if (L.sig !== sig) { buildList(kind); L.sig = sig; drawn.mode = "list"; drawn.msg = ""; }
 
     const nowLine = naturalLine(pos);
@@ -484,10 +622,10 @@
     }).then(() => schedule(150));
   }
   if (CFG.demo) {
-    document.querySelectorAll("[data-demo]").forEach((b) =>
+    document.querySelectorAll("button[data-demo]").forEach((b) =>     // not <body data-demo>
       b.addEventListener("click", () => demo(b.dataset.demo)));
     document.addEventListener("keydown", (e) => {
-      if (e.target.tagName === "INPUT") return;
+      if (V.open || e.target.tagName === "INPUT") return;
       const k = e.key.toLowerCase();
       if (k === "arrowright") demo("seek", 5000);
       else if (k === "arrowleft") demo("seek", -5000);

@@ -25,6 +25,7 @@ browser ──poll /api/state (3 s playing, 10 s idle)──▶ Flask (gunicorn)
   3. `/api/search` (track + artist), picking the synced lyrics with the closest duration within 5 s, otherwise plain lyrics within 5 s.
 
   The result is *Synced*, *Plain*, *Instrumental*, *Not found* or *Error*. Lookups run in a background thread, so polls never wait on LRCLIB. Results are cached per track in memory and in a small SQLite file. *Not found* is re-checked after a day, and errors are never cached and are retried after 30 s.
+* **Versions.** LRCLIB often has several entries for one song (album, single, deluxe or live cuts, different timings). Each lookup also keeps a short list of the distinct entries from `/api/search` (metadata only: id, synced/plain, length, album; up to 10, identical lyrics shown once). When the step 1/2 lookup hits directly, that costs one extra `/api/search` per new track. You can pick another entry on the lyrics page; it is fetched with `/api/get/{id}` and cached like any other result.
 * **Plain (unsynced) lyrics** scroll roughly in proportion to the track position and are shown in grey.
 * **Repeat calls are combined.** All tabs of one browser share one cookie. For 2 s (`coalesce_ms`) they reuse the last Spotify result, with the position moved on by the elapsed time, so the lyrics stay in sync. Concurrent polls from that browser wait for the call already in flight instead of starting their own. The cache is keyed by a hash of the refresh token, holds only track and position (never tokens), and doesn't keep errors or rate limits. Different browsers still make their own calls, because each has its own Spotify sign-in.
 * **Spotify edge cases:** 204 or a podcast/ad means nothing is playing. A 401 triggers one forced token refresh and a retry. A 429 makes the server back off for `Retry-After` per client ID, while the browser keeps extrapolating. Timeouts show a status message and polling never stops.
@@ -219,6 +220,15 @@ The updater is for the Pi (Linux + systemd). On Windows or with `python app.py`,
   * **Synced lyrics** show each line's timestamp while you browse, and keep the line being sung **marked in green**. After 6 s without touching (`browse_resume_s`; per browser on the setup page, 2–30 s) the list glides back to the live line. While your finger is down the countdown waits. The **"Back to live · 4 s"** pill (with a countdown ring), Esc/Enter, or a double-tap return immediately.
   * **Unsynced lyrics** move forward on their own, either *spread over the song* (default: the lines are spaced across the track length) or *at a fixed pace* (`plain_pace_s` seconds per line). If you move them, they **carry on from the line you left** once you stop. When spread over the song, the pace re-fits so the last line still lands at the end. A double-tap goes back to the song-length estimate.
   * A **new track** always starts live. Motion is reduced if the device asks for it (`prefers-reduced-motion`).
+* **Switching lyrics versions.** When LRCLIB has more than one entry for the song, a button appears in the footer: **"3 versions"** (automatic pick), **"Version 2 of 3"** (your pick, in green) or **"1 other version"** (nothing matched the track's length, but LRCLIB has something). Tap it, or press **V**, to open the list:
+  * **Automatic (best match)** goes back to the normal choice (closest length, synced first);
+  * each entry shows *Synced* or *Plain text*, its length and how far that is from the track (*+3 s*), and its album, plus its own title when it differs (*Radio Edit*, *Live*). Entries with identical lyrics are listed once.
+  * **The pick is saved on the Pi for that track** (in the lyrics cache file, so it survives restarts and updates) and **every screen follows it**, including the kiosk: switch from your phone and the Pi's display changes within a poll. It applies every time that track plays, until you choose *Automatic* again.
+  * Keys: **V** open/close, ↑ ↓ to move, Enter to pick, Esc to close. Only signed-in browsers (or the demo) can change it, and only to an id from that track's own list.
+
+  | Versions on desktop | Phone, when nothing matched the length |
+  |---|---|
+  | ![versions](docs/versions_desktop.png) | ![versions phone](docs/versions_phone.png) |
 
   | Browsing on desktop (line being sung in green) | Phone |
   |---|---|
@@ -320,7 +330,7 @@ LYRICUE_DEMO=offline LYRICUE_URL_PREFIX=/lyricue LYRICUE_DATA_DIR=./data gunicor
 
 `python -m app` uses waitress, which is fine for development and the demo. The service uses gunicorn.
 
-The demo plays the Lyricue demo tracks: fictional songs with original lyrics covering synced English, synced Chinese, plain-only, instrumental and not-found cases. Without `--offline` it also plays two real songs whose lyrics are fetched live from LRCLIB. Use the controls at the top right or the keyboard: `←`/`→` seek 5 s, `space` pause, `N`/`P` next or previous track, `S` toggle "nothing playing".
+The demo plays the Lyricue demo tracks: fictional songs with original lyrics covering synced English, synced Chinese, plain-only, instrumental and not-found cases. *Paper Lanterns* has three versions (a re-timed "radio edit" and a plain-text one, made from the same fictional lyrics) and *Unreleased Demo* has one that doesn't match its length, to try the version switcher. Without `--offline` it also plays two real songs whose lyrics are fetched live from LRCLIB. Use the controls at the top right or the keyboard: `←`/`→` seek 5 s, `space` pause, `N`/`P` next or previous track, `S` toggle "nothing playing".
 
 ## Development
 
@@ -343,7 +353,7 @@ node --test tests/js/core.test.js     # lyric-position logic (Node 18+)
 | `app/wsgi.py`, `gunicorn.conf.py` | gunicorn entry point + settings (1 worker, gthread, no access log) |
 | `deploy/` | Apache / nginx / Caddy configs for `https://example.com/lyricue` |
 | `app/templates`, `app/static` | Pages, `lyrics.js` (polling, list, swipe/scroll/keys), `lyrics-core.js` (pure position logic: pacing, snapping, countdown; shared with the Node tests), `setup.js`, `style.css` |
-| `tests/` | pytest: parser, title cleaning, active line, LRCLIB selection (mocked HTTP), cookie encrypt/decrypt + tamper rejection, token refresh, PKCE, routes, prefix/proxy, and a smoke test that starts the real server |
+| `tests/` | pytest: parser, title cleaning, active line, LRCLIB selection and lyrics versions (mocked HTTP), cookie encrypt/decrypt + tamper rejection, token refresh, PKCE, routes, prefix/proxy, and a smoke test that starts the real server |
 | `windows/` | `run.ps1`, `run.bat`, `test.bat` |
 | `.github/workflows/tests.yml` | CI on Ubuntu + Windows |
 | `install.sh`, `lyricue-web.service`, `kiosk/` | Pi deployment |
@@ -358,7 +368,7 @@ Logs: `journalctl -u lyricue-web -f`. Gunicorn's access log is off and `urllib3`
 * **Anyone with the browser profile has the session.** Use *Clear credentials* on shared computers.
 * **The server key decrypts every cookie.** It lives in `/var/lib/lyricue-web/server.key` (0600, owned by `lyricue`). Whoever has root on the Pi plus a copy of a cookie could read the tokens in it. Rotating the key (*Forget all browsers*) invalidates every cookie. Revoking the app at spotify.com/account/apps invalidates the tokens themselves.
 * While someone is signing in, the one-time authorization code appears in the browser's address bar and history. It expires within minutes and is useless without the PKCE verifier from the encrypted cookie.
-* The lyrics cache is shared between users and contains no credentials. A lyrics lookup needs a track that a signed-in browser has already reported, so the server isn't an open LRCLIB proxy.
+* The lyrics cache is shared between users and contains no credentials. A lyrics lookup needs a track that a signed-in browser has already reported, so the server isn't an open LRCLIB proxy. The same goes for versions: `POST /api/lyrics/choose` needs the `X-Lyricue` header, a same-origin request and a signed-in browser, and only accepts ids from that track's own candidate list. Version picks are shared by everyone using this Pi (they're about the song, not the person).
 
 ## Credits
 

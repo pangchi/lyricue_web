@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.11] - 2026-12-11
+
+### Added
+- **Switch between lyrics versions** when LRCLIB has more than one entry for a song.
+  - **Footer button:** "3 versions", "Version 2 of 3" (a pick, in green) or "1 other version" (nothing matched the track's length, but LRCLIB has something).
+  - **The list** opens by tapping the button or pressing V: *Automatic (best match)* plus each entry, showing synced/plain, length and difference from the track (+3 s), album and its own title when different. Keys: ↑ ↓, Enter, Esc. It works on the kiosk touchscreen too.
+  - **The pick is per track, saved on the Pi** (new `choices` table in the lyrics cache file), survives restarts and updates, and every screen follows it within a poll. *Automatic* removes it.
+- **Server side:**
+  - Each lookup keeps a metadata-only candidate list from `/api/search` (deduplicated by lyrics text, automatic pick first, then within 5 s, synced before plain, closest first; up to 10). It reuses the search when the lookup already ran one; otherwise it costs one extra `/api/search` per new track. If that extra search fails, the lyrics still show, just without alternatives.
+  - The picked entry is fetched with LRCLIB `/api/get/{id}` and cached under its own key.
+  - `/api/state` reports `versions`, `selected`, `vid` and `vindex`; `/api/lyrics` adds `versions`, `auto_id`, `selected` and `vid`.
+  - New `POST /api/lyrics/choose {key, id|null}`: needs `X-Lyricue` + same origin + a signed-in browser (or the demo), and only accepts ids from that track's own list, so the server is still not an open LRCLIB proxy.
+  - Caches from 0.2.10 and older are migrated in place (two new columns). Their entries gain a version list the first time the track plays again, in the background.
+- **Demo:** *Paper Lanterns* has three versions (re-timed and plain-text variants of the same fictional lyrics) and *Unreleased Demo* has one far-off-length version.
+- **Tests:** `tests/test_versions.py` (17 tests: candidate order, dedupe and cap, exact hit plus extra search, failed extra search, `get_by_id`, choose and automatic, only-listed ids, cache across restart, old-cache upgrade, failed version fetch, API, CSRF, sign-in) and 1 Node test for the labels. Total: 152 pytest + 12 Node tests.
+
+### Fixed
+- **Demo mode:** every click anywhere on the lyrics page also sent `POST /api/demo/1` (a harmless 400), because the demo-button selector `[data-demo]` also matched `<body data-demo="1">`. It now matches buttons only.
+
+### Verified
+- In Chromium against the offline demo, with two screens open (16 checks, no page errors):
+  - picking "2" on one screen re-times the lyrics, and the other screen follows;
+  - picking the plain-text version shows unsynced lyrics; *Automatic* goes back;
+  - the not-found track offers its alternative;
+  - tracks with a single entry show no button.
+- The swipe and retry-countdown browser checks still pass.
+- Live LRCLIB couldn't be reached from the build sandbox. `/api/get/{id}` and the search record fields were checked against LRCLIB's API docs.
+
 ## [0.2.10] - 2026-12-10
 
 ### Added

@@ -25,7 +25,9 @@ def test_exact_get_synced_and_request_params():
     assert kw["params"] == {"track_name": "My Song (feat. Guest)", "artist_name": "Main Artist",
                             "album_name": "Album", "duration": 200}
     assert kw["headers"]["User-Agent"] == "Test/1.0"
-    assert len(http.calls) == 1
+    # found directly: one extra /search lists the other versions (FakeHttp answers 404 here)
+    assert [u.rsplit("/", 1)[1] for _, u, _ in http.calls] == ["get", "search"]
+    assert http.calls[1][2]["params"] == {"track_name": "My Song", "artist_name": "Main Artist"}
 
 
 def test_falls_back_to_cleaned_title():
@@ -36,7 +38,7 @@ def test_falls_back_to_cleaned_title():
     c, http = client({"/get": get})
     r = c.fetch(Q)
     assert r.kind == L.PLAIN and [l.text for l in r.lines] == ["line a", "line b"]
-    assert [k["params"]["track_name"] for _, _, k in http.calls] == ["My Song (feat. Guest)", "My Song"]
+    assert [k["params"]["track_name"] for _, _, k in http.calls] == ["My Song (feat. Guest)", "My Song", "My Song"]
 
 
 def test_skips_cleaned_retry_when_title_unchanged():

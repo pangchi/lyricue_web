@@ -104,3 +104,18 @@ test("retryLabel counts down whole seconds, then says it's retrying", () => {
   assert.equal(C.retryLabel(10000, 12000), "retrying now…");       // poll in flight
   assert.equal(C.retryLabel(0, 5), "retrying…");                    // unknown time
 });
+
+test("version labels", () => {
+  assert.equal(C.diffLabel(0.3), "same length");
+  assert.equal(C.diffLabel(3), "+3 s");
+  assert.equal(C.diffLabel(-1.4), "−1 s");
+  const v = { id: 12, kind: "synced", track: "Song (Radio Edit)", album: "Single", duration: 203, diff: 3 };
+  assert.equal(C.versionLine(v), "Synced · 3:23 (+3 s)");
+  assert.equal(C.versionLine({ kind: "plain", duration: 0, diff: 0 }), "Plain text · length unknown");
+  assert.equal(C.versionDetail(v, "Song"), "Song (Radio Edit) · Single");
+  assert.equal(C.versionDetail({ track: "song", album: "Live" }, "Song"), "Live");
+  assert.equal(C.versionsButton(0, null, 0, true), "");
+  assert.equal(C.versionsButton(3, null, 1, true), "3 versions");
+  assert.equal(C.versionsButton(1, null, 0, false), "1 other version");
+  assert.equal(C.versionsButton(3, 12, 2, true), "Version 2 of 3");
+});

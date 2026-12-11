@@ -21,7 +21,7 @@ from . import config as config_mod
 from . import lyrics as lyr
 from . import spotify
 from .crypto import KeyStore
-from .demo import DemoPlayer, demo_fetcher
+from .demo import DemoPlayer, demo_by_id, demo_fetcher
 from .session import (AUTH_COOKIE, AUTH_MAX_AGE, SESSION_COOKIE, SESSION_MAX_AGE, SIGNIN_LIFETIME_S,
                       PlaybackCache, RotationJournal, Session, TokenBroker, load_session, seal_session)
 
@@ -89,8 +89,9 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
     playback_cache = PlaybackCache(cfg.coalesce_ms / 1000)
     lrclib = lyr.LrclibClient(cfg.lrclib_base, cfg.user_agent, http=lrclib_http)
     fetcher = demo_fetcher(lrclib.fetch, offline) if demo else lrclib.fetch
+    by_id = demo_by_id(lrclib.get_by_id, offline) if demo else lrclib.get_by_id
     cache = lyr.LyricsCache(cfg.cache_size, cfg.cache_db_path)
-    lyrics = lyr.LyricsService(fetcher, cache)
+    lyrics = lyr.LyricsService(fetcher, cache, by_id=by_id)
     player = DemoPlayer(offline=offline) if demo else None
     backoff: dict = {}                       # client_id -> unix time until which we don't poll
 
@@ -344,6 +345,13 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
             lyrics.remember(q)
             r = lyrics.status(t.key)
             info = {"key": t.key, "kind": r.kind if r else lyr.LOADING}
+            v = lyrics.versions(t.key)
+            if v["versions"]:
+                # vid changes when any screen picks another version, so every screen reloads
+                vid = v["selected"] if v["selected"] is not None else v["auto_id"]
+                ids = [x.get("id") for x in v["versions"]]
+                info.update(versions=len(ids), selected=v["selected"], vid=vid,
+                            vindex=ids.index(vid) + 1 if vid in ids else 0)
             if lyrics.retry_in(r) is not None:
                 info["retry_in"] = lyrics.retry_in(r)          # browser shows a countdown
             out.update(status="playing" if pb.is_playing else "paused", track=t.to_json(),
@@ -424,6 +432,26 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
         out = dict(key=key, **r.to_json())
         if lyrics.retry_in(r) is not None:
             out["retry_in"] = lyrics.retry_in(r)
+        v = lyrics.versions(key)
+        out.update(v, vid=v["selected"] if v["selected"] is not None else v["auto_id"])
         return jsonify(out)
+
+    @app.post("/api/lyrics/choose")
+    def api_lyrics_choose():
+        """Pick another LRCLIB entry for a track (id from its version list), or null for
+        automatic. The choice is stored on the Pi and shared by every screen."""
+        require_api_post()
+        if player is None and not get_session().signed_in:
+            return jsonify(ok=False, error="Sign in first"), 403
+        j = request.get_json(silent=True) or {}
+        key, rid = j.get("key"), j.get("id")
+        if not isinstance(key, str) or lyrics.known(key) is None:
+            return jsonify(ok=False, error="Unknown track"), 404
+        if rid is not None and (not isinstance(rid, int) or isinstance(rid, bool)):
+            return jsonify(ok=False, error="Bad version id"), 400
+        if not lyrics.choose(key, rid):
+            return jsonify(ok=False, error="Not one of this track's versions"), 400
+        log.info("lyrics version for a track set to %s", "automatic" if rid is None else rid)
+        return jsonify(ok=True, **lyrics.versions(key))
 
     return app

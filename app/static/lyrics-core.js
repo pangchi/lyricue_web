@@ -104,8 +104,41 @@
     return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
   }
 
+  // ---- lyric versions (several LRCLIB entries for one song) ----
+  const KIND_NAMES = { synced: "Synced", plain: "Plain text", instrumental: "Instrumental" };
+
+  /** "+3 s" / "−1 s" / "same length": how far an entry's length is from the track's. */
+  function diffLabel(d) {
+    const s = Math.round(+d || 0);
+    if (s === 0) return "same length";
+    return (s > 0 ? "+" : "\u2212") + Math.abs(s) + " s";
+  }
+
+  /** Main line of a version row, e.g. "Synced · 3:23 (+3 s)". */
+  function versionLine(v) {
+    const dur = +v.duration > 0 ? fmt(v.duration * 1000) + " (" + diffLabel(v.diff) + ")" : "length unknown";
+    return (KIND_NAMES[v.kind] || v.kind) + " \u00b7 " + dur;
+  }
+
+  /** Second line: album, plus the entry's own title when it differs from the track's. */
+  function versionDetail(v, trackTitle) {
+    const parts = [];
+    if (v.track && v.track.toLowerCase() !== String(trackTitle || "").toLowerCase()) parts.push(v.track);
+    if (v.album) parts.push(v.album);
+    return parts.join(" \u00b7 ");
+  }
+
+  /** Footer button text. ``index`` is 1-based (0 = the shown lyrics aren't in the list). */
+  function versionsButton(count, selected, index, hasAuto) {
+    if (!count) return "";
+    if (selected !== null && selected !== undefined) return "Version " + (index || "?") + " of " + count;
+    if (!hasAuto) return count + " other version" + (count === 1 ? "" : "s");
+    return count + " versions";
+  }
+
   const Core = { BREAK, activeIndex, displayLines, syncedIndex, plainIndex, snapIndex,
-                 rubberBand, resumeLeft, wheelSteps, retryLabel, fmt };
+                 rubberBand, resumeLeft, wheelSteps, retryLabel, fmt,
+                 diffLabel, versionLine, versionDetail, versionsButton };
   if (typeof module !== "undefined" && module.exports) module.exports = Core;
   else root.LyricueCore = Core;
 })(typeof window !== "undefined" ? window : globalThis);

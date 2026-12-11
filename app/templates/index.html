@@ -38,6 +38,7 @@
     <div id="bar" class="bar"><div id="bar-fill"></div></div>
     <div class="foot-row">
       <div id="status" class="status"><span id="status-icon" class="icon"></span><span id="status-text">Starting…</span><button id="foot-retry" class="retry-btn" type="button" hidden>Retry now</button></div>
+      <button id="ver-btn" class="ver-btn" type="button" hidden aria-haspopup="dialog" aria-expanded="false" title="Other lyrics for this song (V)"></button>
       <div id="time" class="time"></div>
     </div>
   </footer>
@@ -55,6 +56,16 @@
       <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.6 7.6 0 0 0 1.7 1L11 21h4l.4-2.9a7.6 7.6 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5A3.5 3.5 0 1 1 13 8.5a3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
     </a>
   </nav>
+  <div id="ver-sheet" class="ver-sheet" hidden>
+    <div class="ver-panel" role="dialog" aria-modal="true" aria-labelledby="ver-title">
+      <div class="ver-head">
+        <span id="ver-title" class="ver-title">Lyrics versions</span>
+        <button id="ver-close" class="ver-close" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="ver-list" class="ver-list"></div>
+      <div id="ver-note" class="ver-note"></div>
+    </div>
+  </div>
   <div id="dim" class="dim"></div>
 </main>
 <script src="{{ url_for('static', filename='lyrics-core.js') }}?v={{ version }}"></script>

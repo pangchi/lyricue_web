@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from . import lrc
-from .lyrics import INSTRUMENTAL, NOT_FOUND, PLAIN, SYNCED, Result, TrackQuery
+from .lyrics import INSTRUMENTAL, NOT_FOUND, PLAIN, SYNCED, LrclibClient, Result, TrackQuery
 from .spotify import Playback, Track
 
 
@@ -135,17 +135,51 @@ class DemoPlayer:
                             progress_ms=pos, is_playing=not self._paused)
 
 
+def _shift(synced: str, ms: int) -> str:
+    """The same fictional lyrics, re-timed (an alternative 'version' for the demo)."""
+    return "\n".join(f"[{(l.ms + ms) // 60000:02d}:{(l.ms + ms) % 60000 / 1000:05.2f}]{l.text}"
+                     for l in lrc.parse(synced)) + "\n"
+
+
+# Fictional LRCLIB-style records for the version switcher. Negative ids never clash with LRCLIB.
+_D1 = TRACKS[0]
+_D5 = TRACKS[4]
+DEMO_RECORDS = {
+    "demo1": [
+        {"id": -101, "trackName": _D1.title, "artistName": _D1.artist, "albumName": _D1.album,
+         "duration": 72.0, "syncedLyrics": _D1.synced},
+        {"id": -102, "trackName": _D1.title + " (Radio Edit)", "artistName": _D1.artist,
+         "albumName": "Late Trains (Radio Edit)", "duration": 73.5, "syncedLyrics": _shift(_D1.synced, 1500)},
+        {"id": -103, "trackName": _D1.title, "artistName": _D1.artist, "albumName": "Harbour Sessions",
+         "duration": 71.0, "plainLyrics": "\n".join(l.text for l in lrc.parse(_D1.synced) if l.text)},
+        {"id": -104, "trackName": _D1.title, "artistName": _D1.artist, "albumName": "Late Trains (Deluxe)",
+         "duration": 72.0, "syncedLyrics": _D1.synced},           # same lyrics as -101: shown once
+    ],
+    "demo5": [
+        {"id": -501, "trackName": _D5.title + " (Extended)", "artistName": _D5.artist, "albumName": "Tapes",
+         "duration": 95.0, "syncedLyrics": "[00:02.00]Nothing here yet but the hum of the tape\n"
+                                           "[00:08.00]Leave a light on, the words are on their way\n"},
+    ],
+}
+_BY_ID = {rec["id"]: rec for recs in DEMO_RECORDS.values() for rec in recs}
+
+
 def canned_lyrics(q: TrackQuery) -> Optional[Result]:
     """Answer for a fictional demo track, or None for a real (online) one."""
     for t in TRACKS:
         if not t.online and q.title == t.title:
+            recs = DEMO_RECORDS.get(t.id, [])
             if t.instrumental:
-                return Result(INSTRUMENTAL)
-            if t.synced:
-                return Result(SYNCED, lrc.parse(t.synced))
-            if t.plain:
-                return Result(PLAIN, lrc.parse_plain(t.plain))
-            return Result(NOT_FOUND)
+                r = Result(INSTRUMENTAL)
+            elif t.synced:
+                r = Result(SYNCED, lrc.parse(t.synced), source_id=recs[0]["id"] if recs else None)
+            elif t.plain:
+                r = Result(PLAIN, lrc.parse_plain(t.plain))
+            else:
+                r = Result(NOT_FOUND)
+            auto_rec = recs[0] if recs and r.source_id == recs[0]["id"] else None
+            r.versions = LrclibClient.build_versions(recs, t.duration_ms, r, auto_rec)
+            return r
     return None
 
 
@@ -155,6 +189,17 @@ def demo_fetcher(real_fetch, offline: bool):
         if r is not None:
             return r
         if offline:
-            return Result(NOT_FOUND)
+            return Result(NOT_FOUND, versions=[])
         return real_fetch(q)
     return fetch
+
+
+def demo_by_id(real_by_id, offline: bool):
+    def by_id(rid: int) -> Result:
+        rec = _BY_ID.get(rid)
+        if rec is not None:
+            return LrclibClient.from_record(rec) or Result(NOT_FOUND)
+        if offline or rid < 0:
+            return Result(NOT_FOUND)
+        return real_by_id(rid)
+    return by_id
