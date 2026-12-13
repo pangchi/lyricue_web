@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.12] - 2026-12-13
+
+### Changed
+- **Bigger setup button on the lyrics screen.** The gear is now a 56 px target with a 32 px icon (was 40 px / 22 px), and it rests at 60 % opacity instead of 45 %, so it's easier to see and hit on a phone or car screen. The title keeps clear of it. It is still hidden in kiosk mode.
+- **Bigger "← Lyrics" button on the setup page.** The plain text link is now a 48 px tall pill button (18 px bold text, larger arrow), with a hover and focus style.
+
 ## [0.2.11] - 2026-12-11
 
 ### Added

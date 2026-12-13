@@ -10,7 +10,7 @@ import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-VERSION = "0.2.11"
+VERSION = "0.2.12"
 
 
 @dataclass
