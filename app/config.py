@@ -10,7 +10,8 @@ import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-VERSION = "0.2.12"
+VERSION = "0.2.13"
+PROJECT_URL = "https://github.com/pangchi/lyricue_web"   # app/static/github-qr.svg encodes this
 
 
 @dataclass

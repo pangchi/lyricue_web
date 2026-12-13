@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## [0.2.13] - 2026-12-13
+
+### Added
+- **Project link and QR code on the setup page.** A new *About Lyricue Web* card at the bottom shows the version, a link to https://github.com/pangchi/lyricue_web and a QR code for it, so someone looking at the Pi's screen can scan it with a phone camera. The QR code is a static SVG in the repo (`app/static/github-qr.svg`, made with `segno`), so there is no new dependency and nothing loads from outside the Pi. If you change `PROJECT_URL` in `app/config.py`, regenerate the SVG.
+- 1 test: the setup page has the link and the QR file is served (153 pytest).
+
 ## [0.2.12] - 2026-12-13
 
 ### Changed

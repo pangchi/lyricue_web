@@ -285,3 +285,12 @@ def test_browse_settings_reach_the_pages(tmp_path):
     setup = c.get("/setup").data
     assert b'data-default-resume="9"' in setup and b'data-default-pace="4"' in setup
     assert b'id="resume"' in setup and b'id="pace-mode"' in setup
+
+
+def test_setup_shows_project_link_and_qr(tmp_path):
+    app, _ = make(tmp_path)
+    c = app.test_client()
+    html = c.get("/setup").get_data(as_text=True)
+    assert 'href="https://github.com/pangchi/lyricue_web"' in html and "github-qr.svg" in html
+    r = c.get("/static/github-qr.svg")
+    assert r.status_code == 200 and b"<svg" in r.data

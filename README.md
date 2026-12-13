@@ -84,7 +84,7 @@ Open **`http://<hostname>.local:5000/`**. mDNS comes from `avahi-daemon`, which 
 
 > **Spotify ends every sign-in after 6 months** (refresh-token expiry, introduced in 2026). The setup page shows "Sign-in valid until …", and during the last week the lyrics screen's footer shows a reminder. Signing in again resets the date. A sign-out for any other reason says so ("Spotify ended this sign-in…"), and the reason is logged: `journalctl -u lyricue-web | grep -E "sign-in ended|token refresh failed"`.
 
-Open **Setup** (the ⚙ button at the top right, or `/setup`; the **← Lyrics** button there takes you back). Enter the client ID, then **Sign in with Spotify**.
+Open **Setup** (the ⚙ button at the top right, or `/setup`; the **← Lyrics** button there takes you back); its last card links to this GitHub project, with a QR code to scan). Enter the client ID, then **Sign in with Spotify**.
 
 Spotify only accepts HTTPS or loopback (`http://127.0.0.1:PORT`) redirect URIs, so `http://<pi-ip>:5000/callback` is rejected. How sign-in works depends on where the browser is:
 

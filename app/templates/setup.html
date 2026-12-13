@@ -146,6 +146,17 @@
     </details>
   </section>
 
+  <section class="card about">
+    <img class="qr" src="{{ url_for('static', filename='github-qr.svg') }}" width="150" height="150"
+         alt="QR code linking to {{ project_url }}">
+    <div>
+      <h2>About Lyricue Web</h2>
+      <p>Version {{ version }}. Source code, install guide and changelog:</p>
+      <p><a class="proj-link" href="{{ project_url }}" target="_blank" rel="noopener">{{ project_url|replace("https://", "") }}</a></p>
+      <p class="note">Scan the code with a phone camera to open the project. Lyrics from <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a>.</p>
+    </div>
+  </section>
+
   <p class="note">The lyrics screen also works full screen: add <code>?kiosk=1</code> to hide the cursor and controls.</p>
 </main>
 <script src="{{ url_for('static', filename='setup.js') }}?v={{ version }}"></script>

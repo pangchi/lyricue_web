@@ -206,7 +206,7 @@ def create_app(cfg: config_mod.Config | None = None, demo: bool = False, offline
         return resp
 
     def page_ctx(**kw):
-        return dict(version=config_mod.VERSION, demo=demo, cfg=cfg, **kw)
+        return dict(version=config_mod.VERSION, project_url=config_mod.PROJECT_URL, demo=demo, cfg=cfg, **kw)
 
     # ---- pages -------------------------------------------------------------
     @app.get("/")

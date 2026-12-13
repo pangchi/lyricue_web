@@ -234,6 +234,12 @@ button:disabled { opacity: .5; cursor: default; }
 .field { margin: 10px 0; }
 .field label { display: block; font-size: 14px; color: #aaa; margin-bottom: 6px; }
 .note { font-size: 14px; color: #9a9a9a; }
+.about { display: flex; gap: 18px; align-items: center; }
+.about .qr { flex: none; width: 150px; height: 150px; border-radius: 10px; background: #fff; image-rendering: pixelated; }
+.about h2 { margin-top: 0; }
+.about p { margin: 6px 0; }
+.proj-link { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+@media (max-width: 480px) { .about { flex-direction: column; align-items: flex-start; } }
 .msg { padding: 10px 14px; border-radius: 10px; margin: 10px 0; }
 .msg.ok { background: #12301d; color: #a7f0c1; }
 .msg.err { background: #3a1414; color: #ffc0c0; }
